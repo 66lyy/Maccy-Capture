@@ -29,6 +29,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   private var lastStep: ContinuousClock.Instant?
   private var lastMotion: ContinuousClock.Instant?
   private var hasMoved = false
+  private var awaitingRecovery = false
 
   init(_ direction: Direction, target: ScreenshotElementDetection.Window) {
     self.direction = direction
@@ -43,12 +44,19 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   mutating func advance(after result: ScrollingScreenshotStitcher.AppendResult,
                         now: ContinuousClock.Instant) -> Action {
     switch result {
-    case .unmatched, .invalid, .capped: return .stop
+    case .invalid, .capped: return .stop
+    case .unmatched:
+      guard lastStep != nil else { return .stop }
+      awaitingRecovery = true
     case .appended, .upward, .reanchored:
+      awaitingRecovery = false
       if lastStep != nil { lastMotion = now; hasMoved = true }
     case .unchanged: break
     }
     if let lastStep {
+      if awaitingRecovery {
+        return (lastMotion ?? lastStep).duration(to: now) >= .seconds(1) ? .stop : .wait
+      }
       guard let lastMotion else {
         return lastStep.duration(to: now) >= (hasMoved ? .seconds(1) : .seconds(3)) ? .noMotion : .wait
       }
@@ -191,10 +199,16 @@ final class ScreenshotSelectionController {
       !AppDelegate.isTesting && CGWarpMouseCursorPosition($0) == .success
     },
     postScroll: @escaping (ScreenshotElementDetection.Window, CGPoint, Int32) -> Bool = { target, point, delta in
-      guard !AppDelegate.isTesting, let primary = NSScreen.screens.first,
-        NSWindow.windowNumber(at: NSPoint(x: point.x, y: primary.frame.maxY - point.y),
-                              belowWindowWithWindowNumber: 0) == Int(target.id),
-        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+      guard !AppDelegate.isTesting, let primary = NSScreen.screens.first else { return false }
+      let screenPoint = NSPoint(x: point.x, y: primary.frame.maxY - point.y)
+      var hit = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0)
+      while hit > 0, let overlay = NSApp.window(withWindowNumber: hit), overlay.ignoresMouseEvents,
+            overlay is ScreenshotSelectionWindow || overlay is ScrollingScreenshotPanel {
+        let below = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: hit)
+        guard below != hit else { return false }
+        hit = below
+      }
+      guard hit == Int(target.id), let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
         wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { return false }
       event.flags = []
       event.location = point
@@ -325,7 +339,7 @@ final class ScreenshotSelectionController {
     return frozen.cropping(to: pixels)
   }
 
-  private func configureAutoScroll(_ panel: ScrollingScreenshotPanel, captureRect: CGRect)
+  private func configureAutoScroll(_ panel: ScrollingScreenshotPanel, captureRect: CGRect, didStart: @escaping () -> Void)
     -> (ScrollingScreenshotProcessor.Update) -> Void {
     let point = CGPoint(x: captureRect.midX, y: captureRect.midY)
     var automatic: ScrollingScreenshotAutoScroll?
@@ -353,11 +367,12 @@ final class ScreenshotSelectionController {
       automatic = ScrollingScreenshotAutoScroll(direction, target: target)
       panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
       guard positionScrollPointer(point) else { stop("ScreenshotLongAutoTarget"); return }
+      didStart()
       scrollingDelayTask?.cancel()
     }
     return { [weak self] update in
       guard let self, automatic != nil else { return }
-      let action = update.capReached || update.warning == .lostTrack ? .stop
+      let action = update.capReached || (update.warning == .lostTrack && !hasStartedStepping) ? .stop
         : automatic?.advance(after: update.appendResult, now: .now)
       if action == .step, let automatic {
         guard missingAutoScrollPermission() == nil else { stop("ScreenshotLongAutoPermission"); return }
@@ -369,7 +384,8 @@ final class ScreenshotSelectionController {
       } else if action == .noMotion {
         stop("ScreenshotLongAutoNoMotion")
       } else if action == .stop {
-        stop(update.appendResult == .unmatched ? "ScreenshotLongLostTrack" : "ScreenshotLongAutoStopped")
+        stop(update.capReached || update.appendResult == .invalid || update.appendResult == .capped
+          ? "ScreenshotLongAutoStopped" : "ScreenshotLongLostTrack")
       }
     }
   }
@@ -488,7 +504,8 @@ final class ScreenshotSelectionController {
       window.scrollingPanel = panel
       let processor = ScrollingScreenshotProcessor()
       let captureRect = Self.captureRectangle(rectangle, display: display)
-      let advanceAutoScroll = configureAutoScroll(panel, captureRect: captureRect)
+      var needsAutoScrollBaseline = false
+      let advanceAutoScroll = configureAutoScroll(panel, captureRect: captureRect) { needsAutoScrollBaseline = true }
       panel.onCancel = { [weak self] in self?.cancel() }
       panel.onScrollActivity = { [weak self] in
         guard let self else { return }
@@ -544,6 +561,8 @@ final class ScreenshotSelectionController {
           let ids = Set((windows.map(\.windowNumber) + [panel.windowNumber]).compactMap { CGWindowID(exactly: $0) })
           do {
             let started = ContinuousClock.now
+            let startsAutoScroll = needsAutoScrollBaseline && panel.isAutoScrolling
+            needsAutoScrollBaseline = false
             let frame = try await captureRegion(display, captureRect, ids)
             guard !Task.isCancelled, isSelecting else { return }
             guard let cgImage = frame.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -552,14 +571,15 @@ final class ScreenshotSelectionController {
             let now = ContinuousClock.now
             let refreshDue = lastThumbnailUpdate.map { $0.duration(to: now) >= .milliseconds(500) } ?? true
             let update = try await processor.append(
-              cgImage, refreshPreview: refreshDue, maximumPixels: ScreenshotImageLimits.maximumPixels
+              cgImage, refreshPreview: refreshDue, maximumPixels: ScreenshotImageLimits.maximumPixels,
+              startsAutoScroll: startsAutoScroll && panel.isAutoScrolling && !needsAutoScrollBaseline
             )
             guard !Task.isCancelled, isSelecting else { return }
             if let image = update.thumbnail {
               panel.update(image, width: update.width, height: update.height, capped: update.capReached)
               lastThumbnailUpdate = now
             }
-            advanceAutoScroll(update)
+            if !needsAutoScrollBaseline { advanceAutoScroll(update) }
             panel.updateHint(capped: update.capReached, warning: update.warning)
             if update.capReached { return }
             let active = scrollingLastActivity.map { $0.duration(to: .now) < .milliseconds(200) } ?? false
