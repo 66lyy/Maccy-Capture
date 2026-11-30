@@ -43,10 +43,10 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   mutating func advance(after result: ScrollingScreenshotStitcher.AppendResult,
                         now: ContinuousClock.Instant) -> Action {
     switch result {
-    case .unmatched, .invalid, .capped: return .stop
+    case .invalid, .capped: return .stop
     case .appended, .upward, .reanchored:
       if lastStep != nil { lastMotion = now; hasMoved = true }
-    case .unchanged: break
+    case .unchanged, .unmatched: break
     }
     if let lastStep {
       guard let lastMotion else {
@@ -369,7 +369,7 @@ final class ScreenshotSelectionController {
       } else if action == .noMotion {
         stop("ScreenshotLongAutoNoMotion")
       } else if action == .stop {
-        stop(update.appendResult == .unmatched ? "ScreenshotLongLostTrack" : "ScreenshotLongAutoStopped")
+        stop("ScreenshotLongAutoStopped")
       }
     }
   }

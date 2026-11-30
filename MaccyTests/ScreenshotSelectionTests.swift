@@ -25,21 +25,34 @@ struct ScreenshotSelectionTests {
     #expect(stationary.advance(after: .appended, now: start) == .step)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(1)) == .wait)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(3)) == .noMotion)
-    for result: ScrollingScreenshotStitcher.AppendResult in [.unmatched, .invalid, .capped] {
+    for result: ScrollingScreenshotStitcher.AppendResult in [.invalid, .capped] {
       #expect(scroll.advance(after: result, now: start + .seconds(2)) == .stop)
     }
   }
 
-  @Test("Auto-scroll requires access and an armed stop click, keeps overlays click-through and preserves the PNG", arguments: [false, true])
-  func automaticScrollStopAndExport(up: Bool) async throws {
+  @Test("An unmatched startup frame still permits the first scroll and stationary frames time out", arguments: [false, true])
+  func automaticScrollTransientStartup(up: Bool) {
+    let target = ScreenshotElementDetection.Window(pid: 1, frame: .zero, id: 12)
+    var scroll = ScrollingScreenshotAutoScroll(up ? .up : .down, target: target)
+    let start = ContinuousClock.now
+    #expect(scroll.advance(after: .unmatched, now: start) == .step)
+    #expect(scroll.advance(after: .unmatched, now: start + .milliseconds(100)) == .wait)
+    #expect(scroll.advance(after: .unchanged, now: start + .seconds(2)) == .wait)
+    #expect(scroll.advance(after: .unchanged, now: start + .seconds(3)) == .noMotion)
+  }
+
+  @Test("Auto-scroll requires access and an armed stop click, survives pointer hover and preserves the PNG",
+        arguments: [false, true], [false, true])
+  func automaticScrollStopAndExport(up: Bool, hover: Bool) async throws {
     let display = Self.displays[1]
     let target = ScreenshotElementDetection.Window(pid: 42, frame: display.captureFrame, id: 17)
-    let width = 8, height = 24
-    let page = (0..<(width * 128)).flatMap { index -> [UInt8] in
+    let width = 8, height = hover ? 120 : 24
+    let page = (0..<(width * 512)).flatMap { index -> [UInt8] in
       let row = index / width, column = index % width
-      return [UInt8((row * 37 + column * 19) % 239), UInt8((row * 71 + column * 13) % 239), UInt8(row), 255]
+      return [UInt8((row * 37 + column * 19) % 239), UInt8((row * 71 + column * 13) % 239), UInt8(row % 256), 255]
     }
-    var offset = 48, steps = 0
+    let initialOffset = 160
+    var offset = initialOffset, steps = 0
     var local: ((NSEvent) -> NSEvent?)?
     var stopClick: (() -> Void)?
     var canStop = false
@@ -52,9 +65,27 @@ struct ScreenshotSelectionTests {
     var missing: AutoScrollPermission? = .accessibility
     var requests: [AutoScrollPermission] = []
     var pointerMoves = 0
+    func frame(hovering: Bool) -> [UInt8] {
+      var bytes = Array(page[(offset * width * 4)..<((offset + height) * width * 4)])
+      if hovering {
+        for column in 0..<width { bytes[(height / 2 * width + column) * 4] ^= 255 }
+      }
+      return bytes
+    }
+    if hover {
+      var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 512)
+      let initial = stitcher.append(rgba: frame(hovering: false))
+      #expect(initial)
+      let changed = stitcher.append(rgba: frame(hovering: true))
+      #expect(!changed)
+      #expect(stitcher.appendResult == .unmatched && !stitcher.isLost)
+      let repeated = stitcher.append(rgba: frame(hovering: true))
+      #expect(!repeated)
+      #expect(stitcher.appendResult == .unchanged && !stitcher.isLost)
+    }
     let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
       captureRegion: { _, _, _ in
-        let bytes = Data(page[(offset * width * 4)..<((offset + height) * width * 4)])
+        let bytes = Data(frame(hovering: hover && pointerMoves > 0))
         let provider = try #require(CGDataProvider(data: bytes as CFData))
         let image = try #require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
           bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -116,6 +147,17 @@ struct ScreenshotSelectionTests {
     let data = try #require(result?.renderedData)
     let png = try #require(NSBitmapImageRep(data: data))
     #expect(png.pixelsWide == width && png.pixelsHigh == height + stopped * 4)
+    let firstRow = min(initialOffset, offset), lastRow = max(initialOffset, offset) + height
+    let expected = Array(page[(firstRow * width * 4)..<(lastRow * width * 4)])
+    var actual = [UInt8](repeating: 0, count: expected.count)
+    let image = try #require(png.cgImage)
+    try actual.withUnsafeMutableBytes { bytes in
+      let context = try #require(CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
+        bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+      context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    }
+    #expect(actual == expected)
   }
 
   @Test("Long screenshot editor clamps extreme drags and keeps mosaic and crop ranges valid")
