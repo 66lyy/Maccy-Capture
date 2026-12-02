@@ -173,6 +173,9 @@ final class ScrollingScreenshotPanel: NSPanel {
   var onStopAutoScroll: (() -> Void)?
   private(set) var isAutoScrolling = false
   private var autoHint: String?
+  private var trackingWarning: ScrollingScreenshotHintState.Warning = .normal
+  private var captureCapped = false
+  private(set) var displayedHintKey = "ScreenshotLongHint"
   private lazy var directions = NSSegmentedControl(labels: [text("ScreenshotLongUp"), text("ScreenshotLongDown")],
     trackingMode: .momentary, target: self, action: #selector(scrollInSelectedDirection(_:)))
   private lazy var accessButton = iconButton("gearshape", label: "ScreenshotOpenSettings", action: #selector(openAutoScrollSettings))
@@ -423,7 +426,7 @@ final class ScrollingScreenshotPanel: NSPanel {
     accessButton.isHidden = hintKey != "ScreenshotLongAutoPermission" && hintKey != "ScreenshotLongAutoClickUnavailable"
     autoHint = hintKey
     updateMousePassthrough(at: NSEvent.mouseLocation)
-    updateHint(capped: false, warning: .normal)
+    refreshHint()
   }
 
   func update(_ image: CGImage, width: Int, height: Int, capped: Bool) {
@@ -433,19 +436,43 @@ final class ScrollingScreenshotPanel: NSPanel {
     outputButtons.forEach { $0.isEnabled = true }
     editButton?.isEnabled = true
     directions.isEnabled = !capped
-    updateHint(capped: capped, showSlowScrollHint: false)
+    captureCapped = capped
+    refreshHint()
   }
 
   func updateHint(capped: Bool, showSlowScrollHint: Bool) {
     updateHint(capped: capped, warning: showSlowScrollHint ? .tooFast : .normal)
   }
 
-  func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning) {
+  func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool = false) {
+    if autoHint == "ScreenshotLongLostTrack",
+       isTracking || (trackingWarning == .lostTrack && warning == .normal) {
+      autoHint = nil
+    }
+    trackingWarning = warning
+    captureCapped = capped
+    refreshHint()
+  }
+
+  private func refreshHint() {
     guard !editing else { return }
-    hint.stringValue = text(capped ? "ScreenshotLongLimit"
-      : warning == .lostTrack ? "ScreenshotLongLostTrack"
-      : warning == .tooFast && !isAutoScrolling ? "ScreenshotLongSlowScroll" : autoHint ?? "ScreenshotLongHint")
-    let warns = !capped && warning != .normal
+    let explicitFailure = ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion",
+      "ScreenshotLongAutoClickUnavailable"].contains(autoHint ?? "")
+    if captureCapped {
+      displayedHintKey = "ScreenshotLongLimit"
+    } else if let autoHint, !isAutoScrolling, explicitFailure {
+      displayedHintKey = autoHint
+    } else if trackingWarning == .lostTrack || autoHint == "ScreenshotLongLostTrack" {
+      displayedHintKey = "ScreenshotLongLostTrack"
+    } else if trackingWarning == .tooFast, !isAutoScrolling {
+      displayedHintKey = "ScreenshotLongSlowScroll"
+    } else {
+      displayedHintKey = autoHint ?? "ScreenshotLongHint"
+    }
+    hint.stringValue = text(displayedHintKey)
+    let warns = !captureCapped && ["ScreenshotLongLostTrack", "ScreenshotLongSlowScroll",
+      "ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion",
+      "ScreenshotLongAutoClickUnavailable"].contains(displayedHintKey)
     hint.textColor = warns ? .systemOrange : .secondaryLabelColor
     warningIcon.isHidden = !warns
     contentView?.wantsLayer = true

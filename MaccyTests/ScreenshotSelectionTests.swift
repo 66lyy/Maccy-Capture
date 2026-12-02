@@ -25,9 +25,51 @@ struct ScreenshotSelectionTests {
     #expect(stationary.advance(after: .appended, now: start) == .step)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(1)) == .wait)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(3)) == .noMotion)
-    for result: ScrollingScreenshotStitcher.AppendResult in [.unmatched, .invalid, .capped] {
+    for result: ScrollingScreenshotStitcher.AppendResult in [.invalid, .capped] {
       #expect(scroll.advance(after: result, now: start + .seconds(2)) == .stop)
     }
+  }
+
+  @Test("Auto-scroll waits for a valid startup baseline and bounds mismatch recovery", arguments: [false, true])
+  func automaticScrollRecovery(up: Bool) {
+    let target = ScreenshotElementDetection.Window(pid: 1, frame: .zero, id: 12)
+    var scroll = ScrollingScreenshotAutoScroll(up ? .up : .down, target: target)
+    let start = ContinuousClock.now
+    #expect(scroll.advance(after: .unmatched, isTracking: false, now: start) == .wait)
+    #expect(scroll.advance(after: .unchanged, isTracking: false, now: start + .milliseconds(200)) == .wait)
+    #expect(scroll.advance(after: .reanchored, now: start + .milliseconds(300)) == .step)
+    #expect(scroll.advance(after: .unmatched, isTracking: false, now: start + .milliseconds(400)) == .wait)
+    #expect(scroll.advance(after: .unchanged, isTracking: false, now: start + .milliseconds(1399)) == .wait)
+    #expect(scroll.advance(after: .unchanged, isTracking: false, now: start + .milliseconds(1400)) == .stop)
+    var recovered = ScrollingScreenshotAutoScroll(up ? .up : .down, target: target)
+    #expect(recovered.advance(after: .unchanged, now: start) == .step)
+    #expect(recovered.advance(after: .unmatched, isTracking: false, now: start + .milliseconds(100)) == .wait)
+    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(200)) == .wait)
+    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(300)) == .step)
+  }
+
+  @Test("Auto-scroll stop reasons are not overwritten by stale stitching warnings")
+  func automaticScrollHintPriority() {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    for hint in ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion"] {
+      panel.setAutoScrolling(false, hintKey: hint)
+      panel.updateHint(capped: false, warning: .lostTrack)
+      #expect(panel.displayedHintKey == hint)
+    }
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+    panel.updateHint(capped: false, warning: .normal)
+    #expect(panel.displayedHintKey == "ScreenshotLongHint")
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
+    panel.updateHint(capped: false, warning: .normal)
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+    panel.updateHint(capped: false, warning: .normal, isTracking: true)
+    #expect(panel.displayedHintKey == "ScreenshotLongHint")
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
+    panel.updateHint(capped: false, warning: .lostTrack)
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
   }
 
   @Test("Auto-scroll requires access and an armed stop click, keeps overlays click-through and preserves the PNG", arguments: [false, true])

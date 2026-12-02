@@ -212,10 +212,10 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     }
     guard event.phase != .cancelled, delta.isFinite, delta != 0 else { return }
     if event.modifierFlags.contains(.option) {
+      alphaValue = Self.adjustedOpacity(alphaValue, delta: delta, precise: event.hasPreciseScrollingDeltas)
+    } else {
       let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 0.01 : 0.08
       zoom(by: exp(max(-0.5, min(0.5, delta * sensitivity))), with: event)
-    } else {
-      alphaValue = Self.adjustedOpacity(alphaValue, delta: delta, precise: event.hasPreciseScrollingDeltas)
     }
   }
 

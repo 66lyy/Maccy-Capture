@@ -31,6 +31,7 @@ nonisolated struct ScrollingScreenshotStitcher {
   private(set) var height = 0
   private(set) var isLost = false
   private var failedFrames = 0
+  var isTracking: Bool { !isLost && failedFrames == 0 }
   private var referenceHeight = 0
   private var recoveryProbe = false
   private var anchors: [Anchor] = []
@@ -447,6 +448,10 @@ nonisolated struct ScrollingScreenshotStitcher {
     maximumMatchableShift = max(0, height - max(4, height / 3))
   }
 
+  mutating func prepareForAutoScroll() {
+    lastFrame = nil
+  }
+
   @discardableResult
   mutating func append(rgba: [UInt8]) -> Bool {
     if !isLost {
@@ -539,6 +544,7 @@ nonisolated struct ScrollingScreenshotStitcher {
     while header < frameHeight && rowsMatch(header, header, in: keys) { header += 1 }
     guard header < frameHeight else {
       appendResult = .unchanged
+      failedFrames = 0
       let informativeRows = keys.informative.indices.filter { keys.informative[$0] }
       if recoveryProbe, informativeRows.count >= min(8, frameHeight),
          Set(informativeRows.map { keys.hashes[0][$0] }).count >= min(4, frameHeight) {
@@ -752,9 +758,7 @@ nonisolated struct ScrollingScreenshotHintState {
     case .reanchored, .capped:
       self = Self()
     case .upward:
-      consecutiveFailures = 0
-      fastFrames = 0
-      calmFrames = 0
+      self = Self()
     case .unchanged:
       if unchangedSince == nil { unchangedSince = now }
       if warning == .tooFast, let unchangedSince, now - unchangedSince >= .seconds(1) {
@@ -1070,6 +1074,7 @@ actor ScrollingScreenshotProcessor {
     let showSlowScrollHint: Bool
     let warning: ScrollingScreenshotHintState.Warning
     let appendResult: ScrollingScreenshotStitcher.AppendResult
+    let isTracking: Bool
     let matchedShift: Int?
     let maximumMatchableShift: Int
   }
@@ -1081,25 +1086,37 @@ actor ScrollingScreenshotProcessor {
   private var hintState = ScrollingScreenshotHintState()
   private let clockOrigin = ContinuousClock.now
 
-  func append(_ image: CGImage, refreshPreview: Bool, maximumPixels: Int) throws -> Update {
+  func append(_ image: CGImage, refreshPreview: Bool, maximumPixels: Int,
+              startsAutoScroll: Bool = false) throws -> Update {
     try Task.checkCancellation()
-    if stitcher == nil {
-      guard image.width > 0, image.height > 0, image.width <= maximumPixels / image.height else {
-        throw Failure.invalidFrame
+    guard image.width > 0, image.height > 0, image.width <= maximumPixels / image.height else {
+      throw Failure.invalidFrame
+    }
+    if startsAutoScroll, let current = stitcher {
+      guard image.width == current.width, image.height == current.frameHeight else { throw Failure.invalidFrame }
+      if current.height == current.frameHeight, !current.capReached {
+        stitcher = nil
+        hintState = ScrollingScreenshotHintState()
+      } else {
+        stitcher?.prepareForAutoScroll()
       }
+    }
+    if stitcher == nil {
       stitcher = ScrollingScreenshotStitcher(width: image.width, height: image.height, maximumPixels: maximumPixels)
     }
     let changed = stitcher!.append(image)
+    if stitcher!.isTracking, hintState.consecutiveFailures > 0 { hintState = ScrollingScreenshotHintState() }
     hintState.record(stitcher!.appendResult, shift: stitcher!.matchedShift,
       maximumShift: stitcher!.maximumMatchableShift, now: clockOrigin.duration(to: .now))
     needsPreview = needsPreview || changed
     try Task.checkCancellation()
     let capped = stitcher!.capReached
-    let thumbnail = needsPreview && (refreshPreview || capped) ? stitcher!.thumbnail() : nil
+    let thumbnail = needsPreview && (refreshPreview || capped || startsAutoScroll) ? stitcher!.thumbnail() : nil
     if thumbnail != nil { needsPreview = false }
     return Update(thumbnail: thumbnail, width: stitcher!.imageWidth, height: stitcher!.height,
       capReached: capped, showSlowScrollHint: hintState.shouldShowSlowScrollHint,
       warning: hintState.warning, appendResult: stitcher!.appendResult,
+      isTracking: stitcher!.isTracking,
       matchedShift: stitcher!.matchedShift, maximumMatchableShift: stitcher!.maximumMatchableShift)
   }
 
@@ -1108,7 +1125,7 @@ actor ScrollingScreenshotProcessor {
     guard let stitcher, let thumbnail = stitcher.thumbnail(maximumHeight: 4096) else { return nil }
     return Update(thumbnail: thumbnail, width: stitcher.imageWidth, height: stitcher.height,
       capReached: stitcher.capReached, showSlowScrollHint: false, warning: .normal,
-      appendResult: stitcher.appendResult, matchedShift: stitcher.matchedShift,
+      appendResult: stitcher.appendResult, isTracking: stitcher.isTracking, matchedShift: stitcher.matchedShift,
       maximumMatchableShift: stitcher.maximumMatchableShift)
   }
 

@@ -1003,7 +1003,7 @@ struct ScreenshotCaptureTests {
     #expect(state.warning == .normal)
   }
 
-  @Test("Lost track takes precedence over speed and survives idle time until re-anchoring")
+  @Test("Lost track survives idle time and clears on a confirmed match in either direction")
   func scrollingWarningPrecedence() {
     var state = ScrollingScreenshotHintState()
     state.record(.appended, shift: 90, maximumShift: 100)
@@ -1013,8 +1013,9 @@ struct ScreenshotCaptureTests {
     #expect(state.warning == .lostTrack)
     state.record(.unchanged, now: .seconds(1))
     state.record(.unchanged, now: .seconds(5))
-    state.record(.upward)
     #expect(state.warning == .lostTrack)
+    state.record(.upward)
+    #expect(state.warning == .normal)
     state.record(.reanchored)
     #expect(state.warning == .normal)
   }
@@ -1112,6 +1113,68 @@ struct ScreenshotCaptureTests {
     let resumed = try await processor.append(frame(20), refreshPreview: false, maximumPixels: 8 * 100)
     #expect(resumed.appendResult == .appended)
     #expect(resumed.height == 32)
+  }
+
+  @Test("Auto-scroll refreshes a stale single-frame baseline and continues in either direction",
+        arguments: [false, true])
+  func scrollingAutoScrollBaseline(up: Bool) async throws {
+    func frame(_ start: Int) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+      source.append(rgba: scrollingFrame(start))
+      return try #require(source.image)
+    }
+    let processor = ScrollingScreenshotProcessor()
+    _ = try await processor.append(frame(12), refreshPreview: true, maximumPixels: 8 * 200)
+    _ = try await processor.append(frame(90), refreshPreview: false, maximumPixels: 8 * 200)
+    let lost = try await processor.append(frame(120), refreshPreview: false, maximumPixels: 8 * 200)
+    #expect(!lost.isTracking && lost.warning == .lostTrack)
+    let baseline = try await processor.append(frame(120), refreshPreview: false, maximumPixels: 8 * 200,
+      startsAutoScroll: true)
+    #expect(baseline.isTracking && baseline.warning == .normal && baseline.thumbnail != nil)
+    #expect(baseline.height == 24)
+    let moved = try await processor.append(frame(up ? 116 : 124), refreshPreview: false, maximumPixels: 8 * 200)
+    #expect(moved.isTracking && moved.appendResult == .appended && moved.height == 28)
+  }
+
+  @Test("Auto-scroll retry preserves assembled rows until a safe anchor is found")
+  func scrollingAutoScrollPreservesLongImage() async throws {
+    func frame(_ start: Int) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+      source.append(rgba: scrollingFrame(start))
+      return try #require(source.image)
+    }
+    let processor = ScrollingScreenshotProcessor()
+    _ = try await processor.append(frame(12), refreshPreview: true, maximumPixels: 8 * 200)
+    let assembled = try await processor.append(frame(18), refreshPreview: true, maximumPixels: 8 * 200)
+    #expect(assembled.height == 30)
+    _ = try await processor.append(frame(90), refreshPreview: false, maximumPixels: 8 * 200)
+    _ = try await processor.append(frame(120), refreshPreview: false, maximumPixels: 8 * 200)
+    let retry = try await processor.append(frame(120), refreshPreview: false, maximumPixels: 8 * 200,
+      startsAutoScroll: true)
+    #expect(!retry.isTracking && retry.warning == .lostTrack && retry.height == assembled.height)
+    let stationary = try await processor.append(frame(120), refreshPreview: false, maximumPixels: 8 * 200)
+    #expect(stationary.appendResult == .unchanged && !stationary.isTracking)
+    let recovered = try await processor.append(frame(18), refreshPreview: false, maximumPixels: 8 * 200,
+      startsAutoScroll: true)
+    #expect(recovered.isTracking && recovered.warning == .normal && recovered.height == assembled.height)
+    let output = try #require(try await processor.export())
+    let data = try #require(output.image.dataProvider?.data)
+    #expect((data as Data) == Data(scrollingFrame(12) + Array(scrollingFrame(18).suffix(6 * 8 * 4))))
+  }
+
+  @Test("A frame matching the stored anchor clears a transient mismatch")
+  func scrollingMatchingBaselineRecovery() {
+    var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+    stitcher.append(rgba: scrollingFrame(12))
+    stitcher.append(rgba: scrollingFrame(18))
+    let original = stitcher.pixels
+    stitcher.append(rgba: scrollingFrame(120))
+    #expect(!stitcher.isTracking)
+    stitcher.append(rgba: scrollingFrame(120))
+    #expect(stitcher.appendResult == .unchanged && !stitcher.isTracking)
+    stitcher.append(rgba: scrollingFrame(18))
+    #expect(stitcher.appendResult == .unchanged && stitcher.isTracking)
+    #expect(stitcher.pixels == original)
   }
 
   @Test("Changing the long screenshot hint does not resize the panel")
@@ -2713,7 +2776,7 @@ struct ScreenshotCaptureTests {
     ) == frame)
   }
 
-  @Test("Option-wheel zoom reaches the panel through its image view without extra buttons",
+  @Test("Plain wheel zoom reaches the panel through its image view without extra buttons",
         arguments: [false, true], [false, true])
   func pinnedWheelZoom(precise: Bool, inverted: Bool) throws {
     let window = pinnedZoomWindow()
@@ -2723,7 +2786,6 @@ struct ScreenshotCaptureTests {
     let image = try #require(imageView.image)
     let originalSize = image.size
     let event = PinnedZoomEvent()
-    event.flags = .option
     event.precise = precise
     event.inverted = inverted
     event.scrollDelta = (precise ? 10 : 1) * (inverted ? -1 : 1)
@@ -2741,13 +2803,14 @@ struct ScreenshotCaptureTests {
     #expect(window.alphaValue == 1)
   }
 
-  @Test("Plain wheel scrolling changes pinned opacity without resizing", arguments: [false, true], [false, true])
+  @Test("Option-wheel scrolling changes pinned opacity without resizing", arguments: [false, true], [false, true])
   func pinnedWheelOpacity(precise: Bool, inverted: Bool) throws {
     let window = pinnedZoomWindow()
     defer { window.close() }
     let originalFrame = window.frame
     let imageView = try #require(window.contentView?.subviews.compactMap { $0 as? NSImageView }.first)
     let event = PinnedZoomEvent()
+    event.flags = .option
     event.precise = precise
     event.inverted = inverted
     event.scrollDelta = -(precise ? 50 : 4) * (inverted ? -1 : 1)
@@ -2906,7 +2969,6 @@ struct ScreenshotCaptureTests {
     let originalWidth = window.frame.width
     let event = PinnedZoomEvent()
     event.precise = true
-    event.flags = .option
     event.scrollDelta = 0.02
     for _ in 0..<100 {
       window.scrollWheel(with: event)
