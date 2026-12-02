@@ -72,16 +72,28 @@ struct ScreenshotSelectionTests {
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
   }
 
-  @Test("Auto-scroll requires access and an armed stop click, keeps overlays click-through and preserves the PNG", arguments: [false, true])
-  func automaticScrollStopAndExport(up: Bool) async throws {
+  enum AutoScrollContent: Sendable {
+    case plain, hoverCard, animation
+  }
+
+  @MainActor
+  private final class AnimationPhase {
+    var firstFrameCaptures = 0
+    var advance = false
+  }
+
+  @Test("Auto-scroll stops safely and exports only continuous page rows",
+        arguments: [false, true], [AutoScrollContent.plain, .hoverCard, .animation])
+  func automaticScrollStopAndExport(up: Bool, content: AutoScrollContent) async throws {
     let display = Self.displays[1]
     let target = ScreenshotElementDetection.Window(pid: 42, frame: display.captureFrame, id: 17)
-    let width = 8, height = 24
-    let page = (0..<(width * 128)).flatMap { index -> [UInt8] in
+    let width = 8, height = content == .plain ? 24 : 200
+    let page = (0..<(width * 512)).flatMap { index -> [UInt8] in
       let row = index / width, column = index % width
-      return [UInt8((row * 37 + column * 19) % 239), UInt8((row * 71 + column * 13) % 239), UInt8(row), 255]
+      return [UInt8((row * 37 + column * 19) % 239), UInt8((row * 71 + column * 13) % 239), UInt8(row % 256), 255]
     }
-    var offset = 48, steps = 0
+    let initialOffset = 160
+    var offset = initialOffset, steps = 0
     var local: ((NSEvent) -> NSEvent?)?
     var stopClick: (() -> Void)?
     var canStop = false
@@ -94,9 +106,49 @@ struct ScreenshotSelectionTests {
     var missing: AutoScrollPermission? = .accessibility
     var requests: [AutoScrollPermission] = []
     var pointerMoves = 0
+    var hoverFrameCaptured = false
+    let animation = AnimationPhase()
+    func frame(at offset: Int, phase: Int = 0) -> [UInt8] {
+      var bytes = Array(page[(offset * width * 4)..<((offset + height) * width * 4)])
+      if phase > 0 {
+        for pixel in (32 * width)..<((height - 32) * width) {
+          bytes[pixel * 4] = UInt8((pixel * 17 + phase * 67) % 251)
+          bytes[pixel * 4 + 1] = UInt8((pixel * 23 + phase * 59) % 251)
+          bytes[pixel * 4 + 2] = UInt8((pixel * 11 + phase * 53) % 251)
+        }
+      }
+      return bytes
+    }
+    if content != .plain {
+      var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 512)
+      _ = stitcher.append(rgba: frame(at: initialOffset))
+      _ = stitcher.append(rgba: frame(at: initialOffset, phase: 1))
+      try #require(stitcher.appendResult == .unmatched && !stitcher.isLost)
+      let moved = initialOffset + (up ? -4 : 4)
+      if content == .animation {
+        _ = stitcher.append(rgba: frame(at: initialOffset, phase: 1))
+        try #require(stitcher.appendResult == .unchanged && !stitcher.isLost)
+        _ = stitcher.append(rgba: frame(at: moved, phase: 2))
+        try #require(stitcher.appendResult == .unmatched && stitcher.isLost)
+      } else {
+        _ = stitcher.append(rgba: frame(at: moved))
+        try #require(stitcher.appendResult == .appended && !stitcher.isLost)
+      }
+    }
     let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
       captureRegion: { _, _, _ in
-        let bytes = Data(page[(offset * width * 4)..<((offset + height) * width * 4)])
+        let pixels: [UInt8]
+        switch (content, pointerMoves > 0) {
+        case (.hoverCard, true) where steps == 1 && !hoverFrameCaptured:
+          hoverFrameCaptured = true
+          pixels = frame(at: offset, phase: 1)
+        case (.animation, true) where animation.advance: pixels = frame(at: offset, phase: 2)
+        case (.animation, true):
+          animation.firstFrameCaptures += 1
+          pixels = frame(at: initialOffset)
+        default: pixels = frame(at: offset)
+        }
+        let bytes = Data(pixels)
         let provider = try #require(CGDataProvider(data: bytes as CFData))
         let image = try #require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
           bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -140,24 +192,65 @@ struct ScreenshotSelectionTests {
     canStop = true
     panel.onAutoScroll?(up ? .up : .down)
     #expect(panel.isAutoScrolling && window.ignoresMouseEvents && panel.ignoresMouseEvents && pointerMoves == 1)
-    for _ in 0..<200 where steps < 2 { try await Task.sleep(for: .milliseconds(10)) }
-    try #require(steps >= 2)
-    let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
-      timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-    let handle = try #require(local)
-    let stop = try #require(stopClick)
-    stop()
+    if content == .animation {
+      for _ in 0..<200 where animation.firstFrameCaptures < 2 { try await Task.sleep(for: .milliseconds(10)) }
+      try #require(animation.firstFrameCaptures >= 2 && steps == 1)
+      #expect(panel.isAutoScrolling)
+      animation.advance = true
+      for _ in 0..<200 where panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
+      #expect(steps == 1)
+      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+      #expect(panel.contentView?.layer?.borderWidth == 2)
+    } else {
+      for _ in 0..<200 where steps < 2 { try await Task.sleep(for: .milliseconds(10)) }
+      try #require(steps >= 2)
+      let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+      let handle = try #require(local)
+      let stop = try #require(stopClick)
+      stop()
+      #expect(handle(click) === click)
+      #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
+    }
     #expect(stopClick == nil)
     #expect(!panel.isAutoScrolling && window.ignoresMouseEvents && controller.isSelecting)
-    #expect(handle(click) === click)
     let stopped = steps
     try await Task.sleep(for: .milliseconds(250))
     #expect(steps == stopped)
+    if content == .animation { #expect(panel.displayedHintKey == "ScreenshotLongLostTrack") }
     panel.onFinish?(false)
     let result = try await selection.value
     let data = try #require(result?.renderedData)
     let png = try #require(NSBitmapImageRep(data: data))
-    #expect(png.pixelsWide == width && png.pixelsHigh == height + stopped * 4)
+    let lastCapturedOffset = content == .animation ? initialOffset : offset
+    let firstRow = min(initialOffset, lastCapturedOffset), lastRow = max(initialOffset, lastCapturedOffset) + height
+    try #require(png.pixelsWide == width && png.pixelsHigh == lastRow - firstRow)
+    let expected = Array(page[(firstRow * width * 4)..<(lastRow * width * 4)])
+    var actual = [UInt8](repeating: 0, count: expected.count)
+    let image = try #require(png.cgImage)
+    try actual.withUnsafeMutableBytes { bytes in
+      let context = try #require(CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
+        bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+      context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    }
+    #expect(actual == expected)
+  }
+
+  @Test("An automatic loss refresh retains the lost-track stop reason until tracking recovers")
+  func automaticLossHint() {
+    let panel = ScrollingScreenshotPanel(beside: .zero, bounds: NSRect(x: 0, y: 0, width: 1000, height: 800),
+      level: 0)
+    defer { panel.close() }
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+    #expect(panel.contentView?.layer?.borderWidth == 2)
+    panel.updateHint(capped: false, warning: .lostTrack)
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+    panel.updateHint(capped: false, warning: .normal)
+    #expect(panel.displayedHintKey == "ScreenshotLongHint")
+    #expect(panel.contentView?.layer?.borderWidth == 0)
   }
 
   @Test("Long screenshot editor clamps extreme drags and keeps mosaic and crop ranges valid")

@@ -78,6 +78,22 @@ final class ScreenshotSelectionController {
     subsystem: Bundle.main.bundleIdentifier ?? AppIdentity.originalIdentifier, category: "LongScreenshot"
   )
 
+  private enum AutoScrollStopReason: String {
+    case manual, lostTrack, noMotion, permission, target, clickUnavailable, invalid, capped
+
+    var hintKey: String {
+      switch self {
+      case .manual, .invalid: "ScreenshotLongAutoStopped"
+      case .lostTrack: "ScreenshotLongLostTrack"
+      case .noMotion: "ScreenshotLongAutoNoMotion"
+      case .permission: "ScreenshotLongAutoPermission"
+      case .target: "ScreenshotLongAutoTarget"
+      case .clickUnavailable: "ScreenshotLongAutoClickUnavailable"
+      case .capped: "ScreenshotLongLimit"
+      }
+    }
+  }
+
   struct Display: Sendable {
     let frame: NSRect
     let captureFrame: NSRect
@@ -358,49 +374,48 @@ final class ScreenshotSelectionController {
     let point = CGPoint(x: captureRect.midX, y: captureRect.midY)
     var automatic: ScrollingScreenshotAutoScroll?
     var requested: Set<AutoScrollPermission> = []
-    let stop: (String) -> Void = { [weak panel] hint in
+    let stop: (AutoScrollStopReason) -> Void = { [weak panel] reason in
       automatic = nil
-      Self.autoScrollLogger.notice("Auto-scroll stopped: hint=\(hint, privacy: .public)")
-      panel?.setAutoScrolling(false, hintKey: hint)
+      Self.autoScrollLogger.notice("Auto-scroll stopped: reason=\(reason.rawValue, privacy: .public)")
+      panel?.setAutoScrolling(false, hintKey: reason.hintKey)
     }
-    panel.onStopAutoScroll = { stop("ScreenshotLongAutoStopped") }
+    panel.onStopAutoScroll = { stop(.manual) }
     panel.onAutoScroll = { [weak self, weak panel] direction in
       guard let self, let panel, isSelecting, panel.canBeginAutoScroll else { return }
       if let missing = missingAutoScrollPermission() {
-        stop("ScreenshotLongAutoPermission")
+        stop(.permission)
         if requested.insert(missing).inserted { requestAutoScrollPermission(missing) }
         guard missingAutoScrollPermission() == nil, isSelecting, panel.canBeginAutoScroll else { return }
       }
       guard let target = listWindows().first(where: { $0.frame.contains(point) }) else {
-        stop("ScreenshotLongAutoTarget")
+        stop(.target)
         return
       }
       guard panel.armStopClick() else {
-        stop("ScreenshotLongAutoClickUnavailable")
+        stop(.clickUnavailable)
         return
       }
       automatic = ScrollingScreenshotAutoScroll(direction, target: target)
       panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-      guard positionScrollPointer(point) else { stop("ScreenshotLongAutoTarget"); return }
+      guard positionScrollPointer(point) else { stop(.target); return }
       didStart()
       scrollingDelayTask?.cancel()
     }
     return { [weak self] update in
       guard let self, automatic != nil else { return }
-      let action = update.capReached ? .stop
-        : automatic?.advance(after: update.appendResult, isTracking: update.isTracking, now: .now)
+      if update.capReached || update.appendResult == .capped { stop(.capped); return }
+      let action = automatic?.advance(after: update.appendResult, isTracking: update.isTracking, now: .now)
       if action == .step, let automatic {
-        guard missingAutoScrollPermission() == nil else { stop("ScreenshotLongAutoPermission"); return }
+        guard missingAutoScrollPermission() == nil else { stop(.permission); return }
         guard listWindows().first(where: { $0.frame.contains(point) }) == automatic.target,
               postScroll(automatic.target, point, automatic.delta(for: captureRect.height)) else {
-          stop("ScreenshotLongAutoTarget")
+          stop(.target)
           return
         }
       } else if action == .noMotion {
-        stop("ScreenshotLongAutoNoMotion")
+        stop(.noMotion)
       } else if action == .stop {
-        stop(update.capReached || update.appendResult == .invalid || update.appendResult == .capped
-          ? "ScreenshotLongAutoStopped" : "ScreenshotLongLostTrack")
+        stop(update.appendResult == .invalid ? .invalid : .lostTrack)
       }
     }
   }
