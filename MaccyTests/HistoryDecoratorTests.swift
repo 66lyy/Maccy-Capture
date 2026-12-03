@@ -177,6 +177,65 @@ extension SharedStateTests {
       #expect(decorator.previewImage === preview)
     }
 
+    @Test("Cancelling the last thumbnail request cancels its decoder and permits regeneration")
+    func cancelLastThumbnailRequest() async throws {
+      let decorator = historyItemDecorator(try syntheticImage(width: 80, height: 40), .png)
+      let (signals, continuation) = AsyncStream<Void>.makeStream()
+      defer { continuation.finish(); decorator.cleanupImages() }
+      let worker = Task<NSImage?, Never> { @MainActor in
+        for await _ in signals { return NSImage(size: NSSize(width: 80, height: 40)) }
+        return nil
+      }
+      decorator.thumbnailImageGenerationTask = worker
+      var started = false
+      let request = Task { @MainActor in
+        started = true
+        return await decorator.asyncGetThumbnailImage()
+      }
+      let startDeadline = ContinuousClock.now + .seconds(2)
+      while !started && ContinuousClock.now < startDeadline { await Task.yield() }
+      try #require(started)
+      request.cancel()
+      let cancelDeadline = ContinuousClock.now + .seconds(2)
+      while !worker.isCancelled && ContinuousClock.now < cancelDeadline { await Task.yield() }
+      #expect(worker.isCancelled)
+      #expect(decorator.thumbnailImageGenerationTask == nil)
+      continuation.finish()
+      #expect(await request.value == nil)
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+    }
+
+    @Test("Cancelling one thumbnail consumer preserves another consumer's decoder")
+    func cancelSharedThumbnailRequest() async throws {
+      let decorator = historyItemDecorator(try syntheticImage(width: 80, height: 40), .png)
+      let (signals, continuation) = AsyncStream<Void>.makeStream()
+      defer { continuation.finish(); decorator.cleanupImages() }
+      let worker = Task<NSImage?, Never> { @MainActor in
+        for await _ in signals { return NSImage(size: NSSize(width: 80, height: 40)) }
+        return nil
+      }
+      decorator.thumbnailImageGenerationTask = worker
+      var started = 0
+      let first = Task { @MainActor in
+        started += 1
+        return await decorator.asyncGetThumbnailImage()
+      }
+      let second = Task { @MainActor in
+        started += 1
+        return await decorator.asyncGetThumbnailImage()
+      }
+      let deadline = ContinuousClock.now + .seconds(2)
+      while started < 2 && ContinuousClock.now < deadline { await Task.yield() }
+      try #require(started == 2)
+      first.cancel()
+      try await Task.sleep(for: .milliseconds(50))
+      #expect(!worker.isCancelled)
+      #expect(decorator.thumbnailImageGenerationTask != nil)
+      continuation.yield(())
+      #expect(await first.value == nil)
+      #expect(await second.value != nil)
+    }
+
     @Test("Image cache evicts least recent owners while keeping visible image references usable")
     func boundedImageCache() async throws {
       let data = try syntheticImage(width: 80, height: 40)

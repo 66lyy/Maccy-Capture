@@ -193,7 +193,7 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     let image = await withTaskCancellationHandler {
       await task?.value
     } onCancel: { [weak self] in
-      Task { @MainActor in
+      Task { @MainActor [weak self] in
         guard let self else { return }
         self.thumbnailRequests.remove(request)
         if self.thumbnailRequests.isEmpty, self.thumbnailGeneration == generation { self.cancelThumbnailImage() }
