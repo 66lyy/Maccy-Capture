@@ -119,7 +119,7 @@ class MaccyUITests: XCTestCase {
   }
 
   func testSearch() {
-    popUpWithMouse()
+    popUpWithHotkey()
     search(copy2)
     assertSearchFieldValue(copy2)
     assertExists(app.staticTexts[copy2])
@@ -166,7 +166,7 @@ class MaccyUITests: XCTestCase {
   func testCopyImage() {
     copyToClipboard(image2)
     copyToClipboard(image1)
-    popUpWithMouse()
+    popUpWithHotkey()
     let allItems = items.allElementsBoundByIndex
     guard allItems.count > 1 else {
       XCTFail("Expected at least 2 history items, found \(allItems.count)")
@@ -185,7 +185,7 @@ class MaccyUITests: XCTestCase {
 
   func testOCRCopiesRecognizedTextFromSidePanel() {
     copyToClipboard(textImage("Lighthouse"))
-    popUpWithMouse()
+    popUpWithHotkey()
 
     let imageItem = items.query.matching(NSPredicate(format: "label BEGINSWITH %@", "Image, ")).firstMatch
     assertExists(imageItem)
@@ -604,7 +604,7 @@ class MaccyUITests: XCTestCase {
   }
 
   private func pressStatusItemViaAccessibility() {
-    let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "org.p0deje.Maccy")
+    let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "local.maccy.capture")
       .max { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }?
       .processIdentifier
     guard let pid else {

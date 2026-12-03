@@ -46,6 +46,134 @@ struct FloatingPanelTests {
 
 extension SharedStateTests {
   @MainActor
+  struct PopupLayoutTests {
+    @Test("Long text previews keep the footer compact inside the actual panel")
+    func longTextPreviewLayout() async throws {
+      try #require(AppDelegate.isTesting)
+      let appState = AppState.shared
+      let delegate = try #require(appState.appDelegate)
+      let originalPanel = delegate.panel
+      let originalContentView = originalPanel?.contentView
+      originalPanel?.contentView = nil
+      let originalSize = Defaults[.windowSize]
+      let originalAutoOpen = Defaults[.openPreviewAutomatically]
+      let originalWidth = appState.preview.contentWidth
+      let originalPreviewWidth = appState.preview.slideoutWidth
+      let originalFooter = Defaults[.showFooter]
+      let originalPlacement = appState.preview.placement
+      let originalPosition = Defaults[.windowPosition]
+      Defaults[.openPreviewAutomatically] = false
+      Defaults[.showFooter] = true
+      appState.history.clearAll()
+      defer {
+        delegate.panel = originalPanel
+        originalPanel?.contentView = originalContentView
+        appState.preview.state = .closed
+        appState.preview.contentWidth = originalWidth
+        appState.preview.slideoutWidth = originalPreviewWidth
+        appState.preview.placement = originalPlacement
+        appState.history.clearAll()
+        Defaults[.windowSize] = originalSize
+        Defaults[.openPreviewAutomatically] = originalAutoOpen
+        Defaults[.showFooter] = originalFooter
+        Defaults[.windowPosition] = originalPosition
+      }
+      let fixture = String(repeating: "SyntheticCompiler.swift: synthetic compilation output for layout testing only.\n", count: 70)
+      for index in 0..<8 {
+        let item = HistoryItem(contents: [HistoryItemContent(type: NSPasteboard.PasteboardType.string.rawValue,
+                                                           value: Data("\(index) \(fixture)".utf8))])
+        Storage.shared.context.insert(item)
+        item.title = item.generateTitle()
+        appState.history.add(item)
+      }
+      let panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 530, height: 355), onClose: {}) {
+        ContentView()
+      }
+      delegate.panel = panel
+      panel.isReleasedWhenClosed = false
+      defer { panel.close() }
+      appState.preview.contentWidth = 330
+      appState.preview.slideoutWidth = 200
+      appState.preview.state = .open
+      appState.navigator.select(item: appState.history.firstUnpinnedItem)
+      panel.orderBack(nil)
+      try await Task.sleep(for: .seconds(2))
+      for placement in [SlideoutPlacement.left, .right] {
+        appState.preview.placement = placement
+        for width: CGFloat in [430, 530, 900, 400] {
+          panel.setContentSize(NSSize(width: width, height: 355))
+          try await Task.sleep(for: .milliseconds(150))
+          panel.contentView?.layoutSubtreeIfNeeded()
+          panel.displayIfNeeded()
+          let measuredWidth = appState.preview.contentResizeWidth + appState.preview.slideoutResizeWidth
+          #expect(panel.contentView?.bounds.width == width)
+          #expect(abs(measuredWidth - width) <= 1)
+          #expect(appState.preview.contentResizeWidth >= 200)
+          #expect(appState.preview.slideoutResizeWidth >= 200)
+          #expect(appState.popup.footerHeight < 160)
+        }
+      }
+      let constrained = panel.windowWillResize(panel, to: NSSize(width: 300, height: 355))
+      #expect(constrained.width == 400)
+      for state in [SlideoutState.closed, .open, .closed] {
+        appState.navigator.select(item: appState.history.firstUnpinnedItem)
+        appState.preview.togglePreview()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while appState.preview.state != state && ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        panel.layoutIfNeeded()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        #expect(appState.preview.state == state)
+        let container = try #require(panel.contentView)
+        let hosted = try #require(container.subviews.first)
+        #expect(container.bounds.width == panel.frame.width)
+        #expect(hosted.frame == container.bounds)
+        #expect(hosted.bounds.size == container.bounds.size)
+        let measuredWidth = appState.preview.contentResizeWidth + appState.preview.slideoutResizeWidth
+        #expect(abs(measuredWidth - panel.frame.width) <= 1)
+        #expect(appState.preview.contentResizeWidth == 330)
+        #expect(appState.preview.slideoutResizeWidth == (state == .open ? 200 : 0))
+      }
+    }
+
+    @Test("Column widths follow the available width through resizing and preview transitions")
+    func columnWidthsStayInsideWindow() {
+      let controller = SlideoutController(onContentResize: { _ in }, onSlideoutResize: { _ in })
+      controller.contentWidth = 330
+      controller.slideoutWidth = 200
+      for state in [SlideoutState.closed, .opening, .open, .closing] {
+        controller.state = state
+        for mode in [ResizingMode.none, .content, .slideout] {
+          controller.resizingMode = mode
+          for width: CGFloat in [0, 150, 330, 400, 430, 530, 900] {
+            let columns = controller.layoutWidths(availableWidth: width)
+            #expect(columns.content >= 0)
+            #expect(columns.preview >= 0)
+            #expect(columns.content + columns.preview == width)
+            if state == .closed { #expect(columns.preview == 0) }
+            if state == .open, width >= 400 {
+              #expect(columns.content >= 200)
+              #expect(columns.preview >= 200)
+            }
+          }
+        }
+      }
+      controller.state = .open
+      controller.resizingMode = .content
+      #expect(controller.layoutWidths(availableWidth: 600).content == 400)
+      #expect(controller.layoutWidths(availableWidth: 600).preview == 200)
+      controller.resizingMode = .slideout
+      #expect(controller.layoutWidths(availableWidth: 600).content == 330)
+      #expect(controller.layoutWidths(availableWidth: 600).preview == 270)
+      #expect(controller.layoutWidths(availableWidth: .infinity).content == 0)
+      #expect(controller.layoutWidths(availableWidth: .nan).preview == 0)
+    }
+  }
+
+  @MainActor
   struct PopupLifecycleTests {
     @Test("Popup event monitoring can be disabled and enabled repeatedly")
     func eventMonitoringRestarts() {

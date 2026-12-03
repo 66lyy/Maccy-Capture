@@ -1,49 +1,16 @@
 import SwiftUI
 
-private struct ConditionalWidthModifier: ViewModifier {
-  var width: CGFloat
-  var condition: Bool
-
-  func body(content: Content) -> some View {
-    if condition {
-      content
-        .frame(width: width)
-    } else {
-      content
-    }
-  }
-}
-
-extension View {
-  fileprivate func conditionalWidth(_ width: CGFloat, condition: Bool)
-    -> some View {
-    self.modifier(
-      ConditionalWidthModifier(width: width, condition: condition)
-    )
-  }
-}
-
 struct SlideoutView<Content, Slideout>: View
 where Content: View, Slideout: View {
   let controller: SlideoutController
 
   @ViewBuilder var content: () -> Content
   @ViewBuilder var slideout: () -> Slideout
+  @State private var dividerStartWidth: CGFloat?
 
   var leftToRight: Bool {
     return controller.placement == .right
   }
-  var isAnimating: Bool {
-    return controller.state.isAnimating
-  }
-
-  var isContentResizing: Bool {
-    return controller.resizingMode == .content
-  }
-  var isSlideoutResizing: Bool {
-    return controller.resizingMode == .slideout
-  }
-
   @ViewBuilder
   private func resizeDivider() -> some View {
     Divider()
@@ -68,10 +35,11 @@ where Content: View, Slideout: View {
         DragGesture()
           .onChanged({ value in
             if let window = controller.nswindow {
+              if dividerStartWidth == nil { dividerStartWidth = controller.slideoutResizeWidth }
               controller.slideoutWidth = min(
                 max(
                   controller.minimumSlideoutWidth,
-                  controller.slideoutResizeWidth + (leftToRight ? -1 : 1)
+                  (dividerStartWidth ?? controller.slideoutResizeWidth) + (leftToRight ? -1 : 1)
                     * value.translation.width
                 ),
                 window.frame.width - controller.minimumContentWidth
@@ -82,6 +50,7 @@ where Content: View, Slideout: View {
           .onEnded({ _ in
             controller.slideoutWidth = controller.slideoutResizeWidth
             controller.contentWidth = controller.contentResizeWidth
+            dividerStartWidth = nil
           })
       )
       .disabled(controller.state != .open)
@@ -90,66 +59,35 @@ where Content: View, Slideout: View {
   }
 
   var body: some View {
-    HStack(spacing: 0) {
-      VStack(spacing: 0) {
-        content()
-      }
-      .environment(\.layoutDirection, .leftToRight)
-      .frame(
-        minWidth: controller.minimumContentWidth,
-        idealWidth: !isContentResizing ? controller.contentWidth.rounded() : nil,
-        alignment: .leading
-      )
-      .frame(
-        width: !isContentResizing ? controller.contentWidth.rounded() : nil
-      )
-      .fixedSize(
-        horizontal: isAnimating || isSlideoutResizing,
-        vertical: false
-      )
-      .readWidth(controller, into: \.contentResizeWidth)
+    GeometryReader { geometry in
+      let widths = controller.layoutWidths(availableWidth: geometry.size.width)
+      HStack(spacing: 0) {
+        VStack(spacing: 0) {
+          content()
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(width: widths.content, height: geometry.size.height, alignment: .topLeading)
+        .clipped()
+        .readWidth(controller, into: \.contentResizeWidth)
 
-      resizeDivider()
+        resizeDivider()
 
-      VStack(spacing: 0) {
-        Group {
+        VStack(spacing: 0) {
           if controller.state != .closed {
             slideout()
-          } else {
-            EmptyView()
           }
         }
-          .frame(
-            minWidth: controller.minimumSlideoutWidth,
-            idealWidth: !isSlideoutResizing ? controller.slideoutWidth.rounded() : nil,
-            maxWidth: !isSlideoutResizing ? controller.slideoutWidth.rounded() : nil,
-            alignment: .leading
-          )
-          .conditionalWidth(
-            controller.slideoutWidth.rounded(),
-            condition: isAnimating
-          )
-          .transition(.identity)
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(width: controller.state.isAnimating ? controller.slideoutWidth : widths.preview,
+               height: geometry.size.height, alignment: .topLeading)
+        .frame(width: widths.preview, alignment: leftToRight ? .leading : .trailing)
+        .clipped()
+        .allowsHitTesting(controller.state == .open)
+        .accessibilityHidden(controller.state != .open)
+        .readWidth(controller, into: \.slideoutResizeWidth)
       }
-      .environment(\.layoutDirection, .leftToRight)
-      .fixedSize(
-        horizontal: isAnimating || isContentResizing,
-        vertical: false
-      )
-      .transaction { transaction in
-        transaction.animation = nil
-      }
-      .frame(
-        minWidth: controller.state != .open ? 0 : nil,
-        maxWidth: controller.state == .closed ? 0 : nil,
-        maxHeight: .infinity,
-        alignment: .top
-      )
-      .clipped()
-      // Prevent closed slideout from blocking hover events on content items (#1484)
-      .allowsHitTesting(controller.state != .closed)
-      .readWidth(controller, into: \.slideoutResizeWidth)
+      .environment(\.layoutDirection, leftToRight ? .leftToRight : .rightToLeft)
+      .transaction { $0.animation = nil }
     }
-    .environment(\.layoutDirection, leftToRight ? .leftToRight : .rightToLeft)
   }
 }

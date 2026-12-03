@@ -124,6 +124,23 @@ class SlideoutController {
     autoOpenTask?.cancel()
   }
 
+  func layoutWidths(availableWidth: CGFloat) -> (content: CGFloat, preview: CGFloat) {
+    guard availableWidth.isFinite, availableWidth > 0 else { return (0, 0) }
+    guard state != .closed else { return (availableWidth, 0) }
+    if state.isAnimating {
+      let content = min(availableWidth, max(minimumContentWidth, contentAnimationWidth ?? contentWidth))
+      return (content, availableWidth - content)
+    }
+    let minimumTotal = minimumContentWidth + minimumSlideoutWidth
+    guard availableWidth >= minimumTotal else {
+      let content = availableWidth * minimumContentWidth / minimumTotal
+      return (content, availableWidth - content)
+    }
+    let preferredContent = resizingMode == .content ? availableWidth - slideoutWidth : contentWidth
+    let content = min(max(minimumContentWidth, preferredContent), availableWidth - minimumSlideoutWidth)
+    return (content, availableWidth - content)
+  }
+
   private func togglePreviewStateWithAnimation(windowFrame: NSRect) {
     let newValue = state.toggleWithAnimation()
     if !state.isAnimating && newValue.isAnimating {

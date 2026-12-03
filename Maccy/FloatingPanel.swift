@@ -161,7 +161,7 @@ class FloatingPanel<Content: View>: NSPanel, NSWindowDelegate {
 
     var finalFrameSize = frameSize
     var minContent = preview.minimumContentWidth
-    var minPreview = 0.0
+    var minPreview = preview.state == .open ? preview.minimumSlideoutWidth : 0.0
 
     if inLiveResize && preview.resizingMode != .none {
       if preview.resizingMode == .content && preview.state == .open {
