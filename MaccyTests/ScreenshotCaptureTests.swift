@@ -1105,7 +1105,9 @@ struct ScreenshotCaptureTests {
     #expect(second.showSlowScrollHint)
     #expect(second.thumbnail == nil)
     #expect(second.height == 24)
-    let recovered = try await processor.append(frame(18), refreshPreview: false, maximumPixels: 8 * 100)
+    let outside = try await processor.append(frame(18), refreshPreview: false, maximumPixels: 8 * 100)
+    #expect(!outside.isTracking && outside.height == 24)
+    let recovered = try await processor.append(frame(12), refreshPreview: false, maximumPixels: 8 * 100)
     #expect(recovered.appendResult == .reanchored)
     #expect(!recovered.showSlowScrollHint)
     #expect(recovered.thumbnail == nil)
@@ -1134,6 +1136,89 @@ struct ScreenshotCaptureTests {
     #expect(baseline.height == 24)
     let moved = try await processor.append(frame(up ? 116 : 124), refreshPreview: false, maximumPixels: 8 * 200)
     #expect(moved.isTracking && moved.appendResult == .appended && moved.height == 28)
+  }
+
+  @Test("Auto-scroll keeps its trusted frame through fractional-scroll animation and exports every row",
+        arguments: [false, true])
+  func scrollingAutoScrollSettling(up: Bool) async throws {
+    func image(_ pixels: [UInt8]) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+      source.append(rgba: pixels)
+      return try #require(source.image)
+    }
+    func transition(_ offset: Int) -> [UInt8] {
+      let first = scrollingFrame(offset)
+      let next = scrollingFrame(offset + 1)
+      return zip(first, next).map { UInt8((Int($0) + Int($1)) / 2) }
+    }
+    let processor = ScrollingScreenshotProcessor()
+    let firstOffset = 40
+    var expected = scrollingFrame(firstOffset)
+    _ = try await processor.append(image(expected), refreshPreview: true, maximumPixels: 8 * 200,
+                                   startsAutoScroll: true, automaticScroll: true)
+    for step in 1...3 {
+      let previous = firstOffset + (up ? -4 : 4) * (step - 1)
+      let next = previous + (up ? -4 : 4)
+      for distance in 1...2 {
+        let offset = previous + (up ? -distance : distance)
+        let update = try await processor.append(image(transition(offset)), refreshPreview: false,
+                                                maximumPixels: 8 * 200, automaticScroll: true)
+        #expect(update.appendResult == .unmatched && !update.isTracking)
+        #expect(update.height == expected.count / 32)
+      }
+      let settled = scrollingFrame(next)
+      let update = try await processor.append(image(settled), refreshPreview: true, maximumPixels: 8 * 200,
+                                              automaticScroll: true)
+      expected = up ? Array(settled.prefix(4 * 32)) + expected : expected + settled.suffix(4 * 32)
+      #expect(update.isTracking && update.appendResult == .appended)
+      #expect(update.height == expected.count / 32)
+    }
+    let output = try #require(try await processor.export())
+    #expect(try scrollingImagePixels(output.image) == expected)
+  }
+
+  @Test("Small scroll steps preserve text pixels in either direction at both display scales",
+        arguments: [false, true], [1, 2])
+  func scrollingSmallTextSteps(up: Bool, scale: Int) {
+    let width = 800, frameHeight = 600 * scale, stride = width * 4
+    let initialOffset = 200 * scale
+    let page = scrollingTextContent(width: width, height: frameHeight + 400 * scale)
+    func frame(_ offset: Int) -> [UInt8] {
+      Array(page[(offset * stride)..<((offset + frameHeight) * stride)])
+    }
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight,
+                                               maximumPixels: width * (frameHeight + 400 * scale))
+    stitcher.append(rgba: frame(initialOffset))
+    var offset = initialOffset
+    for distance in [1, 2, 6, 24, 40, 64] {
+      offset += (up ? -distance : distance) * scale
+      #expect({ stitcher.append(rgba: frame(offset), awaitingScrollSettlement: true) }())
+      #expect(stitcher.isTracking)
+      #expect(stitcher.matchedShift == distance * scale)
+      let firstRow = min(offset, initialOffset)
+      let lastRow = max(offset, initialOffset) + frameHeight
+      #expect(stitcher.height == lastRow - firstRow)
+      #expect(stitcher.pixels == Array(page[(firstRow * stride)..<(lastRow * stride)]))
+    }
+  }
+
+  @Test("Recovery cannot re-anchor beyond either edge of the saved canvas", arguments: [false, true])
+  func scrollingReanchorBounds(up: Bool) {
+    var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+    stitcher.append(rgba: scrollingFrame(40))
+    stitcher.append(rgba: scrollingFrame(44))
+    let saved = stitcher.pixels
+    stitcher.append(rgba: scrollingFrame(120))
+    stitcher.append(rgba: scrollingFrame(150))
+    #expect(stitcher.isLost)
+    stitcher.append(rgba: scrollingFrame(up ? 36 : 48))
+    #expect(stitcher.isLost && !stitcher.isTracking && stitcher.pixels == saved)
+    stitcher.append(rgba: scrollingFrame(44))
+    #expect(stitcher.isTracking && stitcher.pixels == saved)
+    stitcher.append(rgba: scrollingFrame(up ? 36 : 48))
+    let expected = up ? Array(scrollingFrame(36).prefix(4 * 32)) + saved
+      : saved + scrollingFrame(48).suffix(4 * 32)
+    #expect(stitcher.isTracking && stitcher.pixels == expected)
   }
 
   @Test("Auto-scroll retry preserves assembled rows until a safe anchor is found")

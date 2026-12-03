@@ -126,6 +126,22 @@ class MaccyUITests: XCTestCase {
     assertNotExists(items[copy1])
   }
 
+  func testPreferencesNavigation() {
+    popUpWithHotkey()
+    let preferences = app.buttons["Preferences"].firstMatch
+    XCTAssertTrue(preferences.waitForExistence(timeout: 3))
+    preferences.click()
+    XCTAssertTrue(app.buttons["preferences-navigation-general"].waitForExistence(timeout: 3))
+    for page in ["appearance", "shortcuts", "storage", "ignore", "advanced", "general", "shortcuts", "storage"] {
+      let button = app.buttons["preferences-navigation-\(page)"]
+      XCTAssertTrue(button.exists)
+      button.click()
+      expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: button)
+      waitForExpectations(timeout: 3)
+      XCTAssertTrue(app.buttons["preferences-navigation-general"].exists)
+    }
+  }
+
   func testSearchFiles() {
     copyToClipboard(file2)
     copyToClipboard(file1)

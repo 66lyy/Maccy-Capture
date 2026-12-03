@@ -676,7 +676,7 @@ final class ScreenshotSelectionController {
             let refreshDue = lastThumbnailUpdate.map { $0.duration(to: now) >= .milliseconds(500) } ?? true
             let update = try await processor.append(
               cgImage, refreshPreview: refreshDue, maximumPixels: ScreenshotImageLimits.maximumPixels,
-              startsAutoScroll: startsAutoScroll && panel.isAutoScrolling
+              startsAutoScroll: startsAutoScroll && panel.isAutoScrolling, automaticScroll: panel.isAutoScrolling
             )
             guard !Task.isCancelled, isSelecting else { return }
             guard captureGeneration == autoScrollGeneration else { continue }
@@ -686,7 +686,9 @@ final class ScreenshotSelectionController {
               lastThumbnailUpdate = now
             }
             if !needsAutoScrollBaseline { advanceAutoScroll(update) }
-            panel.updateHint(capped: update.capReached, warning: update.warning,
+            let warning: ScrollingScreenshotHintState.Warning = panel.isAutoScrolling && !update.isTracking
+              ? .normal : update.warning
+            panel.updateHint(capped: update.capReached, warning: warning,
               isTracking: update.isTracking && update.appendResult != .invalid)
             if update.capReached { return }
             let active = scrollingLastActivity.map { $0.duration(to: .now) < .milliseconds(200) } ?? false

@@ -453,7 +453,7 @@ nonisolated struct ScrollingScreenshotStitcher {
   }
 
   @discardableResult
-  mutating func append(rgba: [UInt8]) -> Bool {
+  mutating func append(rgba: [UInt8], awaitingScrollSettlement: Bool = false) -> Bool {
     if !isLost {
       let changed = matchFrame(rgba: rgba)
       if appendResult == .appended {
@@ -468,7 +468,7 @@ nonisolated struct ScrollingScreenshotStitcher {
       }
       guard !capReached, appendResult == .unmatched else { return false }
       failedFrames = min(2, failedFrames + 1)
-      if failedFrames == 2 { isLost = true }
+      if failedFrames == 2 && !awaitingScrollSettlement { isLost = true }
     } else {
       matchedShift = nil
       guard width > 0, frameHeight > 0, width <= Int.max / 4 / frameHeight,
@@ -690,6 +690,7 @@ nonisolated struct ScrollingScreenshotStitcher {
     }
     let nextReferenceHeight = referenceHeight - trimmed + frameHeight - start
     let nextTail = max(match.corner, hasStaticEdges(in: keys, footer: footer) ? replacementTailHeight : 0)
+    if recoveryProbe && nextReferenceHeight > height { return false }
     if recoveryProbe || nextReferenceHeight <= height {
       signatures = keys
       referenceHeight = nextReferenceHeight
@@ -773,7 +774,7 @@ nonisolated struct ScrollingScreenshotHintState {
 
 #if canImport(CoreGraphics)
 extension ScrollingScreenshotStitcher {
-  nonisolated mutating func append(_ image: CGImage) -> Bool {
+  nonisolated mutating func append(_ image: CGImage, awaitingScrollSettlement: Bool = false) -> Bool {
     appendResult = .invalid
     matchedShift = nil
     guard image.width == width, image.height == frameHeight, width > 0, frameHeight > 0,
@@ -790,7 +791,7 @@ extension ScrollingScreenshotStitcher {
       context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: frameHeight))
       return true
     }
-    guard drawn, append(rgba: bytes) else { return false }
+    guard drawn, append(rgba: bytes, awaitingScrollSettlement: awaitingScrollSettlement) else { return false }
     sourceColorSpace = colorSpace
     return true
   }
@@ -1091,7 +1092,7 @@ actor ScrollingScreenshotProcessor {
   private let clockOrigin = ContinuousClock.now
 
   func append(_ image: CGImage, refreshPreview: Bool, maximumPixels: Int,
-              startsAutoScroll: Bool = false) throws -> Update {
+              startsAutoScroll: Bool = false, automaticScroll: Bool = false) throws -> Update {
     try Task.checkCancellation()
     guard image.width > 0, image.height > 0, image.width <= maximumPixels / image.height else {
       throw Failure.invalidFrame
@@ -1108,7 +1109,7 @@ actor ScrollingScreenshotProcessor {
     if stitcher == nil {
       stitcher = ScrollingScreenshotStitcher(width: image.width, height: image.height, maximumPixels: maximumPixels)
     }
-    let changed = stitcher!.append(image)
+    let changed = stitcher!.append(image, awaitingScrollSettlement: automaticScroll)
     if stitcher!.isTracking, hintState.consecutiveFailures > 0 { hintState = ScrollingScreenshotHintState() }
     hintState.record(stitcher!.appendResult, shift: stitcher!.matchedShift,
       maximumShift: stitcher!.maximumMatchableShift, now: clockOrigin.duration(to: .now))

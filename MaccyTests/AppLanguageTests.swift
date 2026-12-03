@@ -7,8 +7,98 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct PreferencesWindowTests {
-  @Test("Preferences retain only the current and most recently used page")
-  func retainsRecentPagesOnly() {
+  @Test("Prewarming constructs hidden controls without showing or selecting a settings page")
+  func prewarmingStaysHidden() async throws {
+    try #require(AppDelegate.isTesting)
+    let controller = PreferencesWindowController(prewarmsOnShow: false)
+    let window = try #require(controller.window)
+    defer { window.close() }
+    controller.startPrewarming(initialDelay: .zero, pageDelay: .milliseconds(10))
+    let deadline = ContinuousClock.now + .seconds(3)
+    while controller.navigation.retainedPages.count < PreferencesView.Page.allCases.count,
+          ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(controller.navigation.selection == .general)
+    #expect(Set(controller.navigation.retainedPages) == Set(PreferencesView.Page.allCases))
+    let content = try #require(window.contentView)
+    let warmed = try await stableRecorders(in: content, count: 9)
+    #expect(!window.isVisible)
+    #expect(!window.isKeyWindow)
+    controller.show()
+    controller.navigation.select(.shortcuts)
+    _ = try await stableRecorders(in: content, count: 9, matching: warmed)
+  }
+
+  @Test("Closing settings cancels pending prewarming and reopening can restart it")
+  func closingCancelsPrewarming() async throws {
+    let controller = PreferencesWindowController(prewarmsOnShow: false)
+    let window = try #require(controller.window)
+    defer { window.close() }
+    controller.show()
+    controller.startPrewarming(initialDelay: .milliseconds(200), pageDelay: .milliseconds(10))
+    controller.navigation.select(.storage)
+    window.close()
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(controller.navigation.retainedPages == [.storage])
+    #expect(!window.isVisible)
+    controller.startPrewarming(initialDelay: .zero, pageDelay: .milliseconds(10))
+    let deadline = ContinuousClock.now + .seconds(3)
+    while controller.navigation.retainedPages.count < PreferencesView.Page.allCases.count,
+          ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(controller.navigation.selection == .storage)
+    #expect(controller.navigation.retainedPages.count == PreferencesView.Page.allCases.count)
+  }
+
+  @Test("A pending prewarm does not retain the settings controller")
+  func prewarmingReleasesController() async {
+    weak var released: PreferencesWindowController?
+    autoreleasepool {
+      let controller = PreferencesWindowController(prewarmsOnShow: false)
+      released = controller
+      controller.startPrewarming(initialDelay: .seconds(60))
+    }
+    await Task.yield()
+    #expect(released == nil)
+  }
+
+  @Test("Preferences navigation renders the selected page without deferred selection")
+  func navigationRenderLatency() async throws {
+    try #require(AppDelegate.isTesting)
+    var rendered: Set<String> = []
+    let controller = PreferencesWindowController(prewarmsOnShow: false) { id, _ in rendered.insert(id) }
+    let window = try #require(controller.window)
+    defer { window.close() }
+    controller.startPrewarming(initialDelay: .zero, pageDelay: .milliseconds(10))
+    let warmupDeadline = ContinuousClock.now + .seconds(3)
+    while controller.navigation.retainedPages.count < PreferencesView.Page.allCases.count,
+          ContinuousClock.now < warmupDeadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(controller.navigation.retainedPages.count == PreferencesView.Page.allCases.count)
+    controller.show()
+    try await Task.sleep(for: .milliseconds(400))
+    for page in [PreferencesView.Page.appearance, .shortcuts, .storage, .ignore, .advanced,
+                 .general, .appearance, .shortcuts, .storage] {
+      rendered.removeAll()
+      let start = ContinuousClock.now
+      controller.navigation.select(page)
+      #expect(controller.navigation.selection == page)
+      let deadline = start + .seconds(3)
+      while !rendered.contains("detail.\(page.id)") && ContinuousClock.now < deadline {
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try await Task.sleep(for: .milliseconds(5))
+      }
+      print("Preferences rendering \(page.id): \(start.duration(to: .now))")
+      #expect(rendered.contains("detail.\(page.id)"))
+    }
+  }
+
+  @Test("Preferences reuse visited pages until the window closes")
+  func retainsVisitedPagesUntilClose() {
     let navigation = PreferencesNavigation()
     #expect(navigation.retainedPages == [.general])
     navigation.select(.storage)
@@ -17,12 +107,17 @@ struct PreferencesWindowTests {
     #expect(navigation.retainedPages == [.general, .storage])
     navigation.select(.appearance)
     #expect(navigation.selection == .appearance)
-    #expect(navigation.retainedPages == [.general, .appearance])
+    #expect(navigation.retainedPages == [.general, .storage, .appearance])
     for page in PreferencesView.Page.allCases {
       navigation.select(page)
-      #expect(navigation.retainedPages.count <= 2)
+      #expect(navigation.retainedPages.count <= PreferencesView.Page.allCases.count)
       #expect(navigation.retainedPages.contains(page))
     }
+    #expect(Set(navigation.retainedPages) == Set(PreferencesView.Page.allCases))
+    navigation.releaseInactivePages()
+    #expect(navigation.retainedPages == [navigation.selection])
+    navigation.select(navigation.selection)
+    #expect(navigation.retainedPages == [navigation.selection])
   }
 
   @Test("Storage toggle reads never write back or discard partially enabled types")
@@ -66,10 +161,10 @@ struct PreferencesWindowTests {
     #expect(cache.values.isEmpty)
   }
 
-  @Test("Returning to a recent preferences page reuses native shortcut controls")
+  @Test("Visiting other preferences pages preserves native shortcut controls until close")
   func switchingPagesReusesControls() async throws {
     try #require(AppDelegate.isTesting)
-    let controller = PreferencesWindowController(page: .shortcuts)
+    let controller = PreferencesWindowController(page: .shortcuts, prewarmsOnShow: false)
     let window = try #require(controller.window)
     defer { window.close() }
     controller.show()
@@ -82,8 +177,19 @@ struct PreferencesWindowTests {
     #expect(reused == original)
     controller.navigation.select(.advanced)
     controller.navigation.select(.storage)
+    controller.navigation.select(.appearance)
+    _ = try await stableRecorders(in: contentView, count: 9, matching: original)
+    controller.navigation.select(.shortcuts)
+    _ = try await stableRecorders(in: contentView, count: 9, matching: original)
+    controller.navigation.select(.storage)
+    window.close()
     let evicted = try await stableRecorders(in: contentView, count: 0)
     #expect(evicted.isEmpty)
+    #expect(controller.navigation.retainedPages == [.storage])
+    controller.show()
+    controller.navigation.select(.shortcuts)
+    let rebuilt = try await stableRecorders(in: contentView, count: 9)
+    #expect(rebuilt.count == 9)
   }
 
   private func stableRecorders(
@@ -115,7 +221,7 @@ struct PreferencesWindowTests {
   @Test("Opening settings keeps enough height for the sidebar and controls")
   func opensAtUsableSize() async throws {
     try #require(AppDelegate.isTesting)
-    let controller = PreferencesWindowController()
+    let controller = PreferencesWindowController(prewarmsOnShow: false)
     let window = try #require(controller.window)
     defer { window.close() }
 
@@ -139,7 +245,7 @@ struct PreferencesWindowTests {
     try #require(AppDelegate.isTesting)
     for page in [PreferencesView.Page.appearance, .shortcuts, .ignore, .storage] {
       var frames: [String: CGRect] = [:]
-      let controller = PreferencesWindowController(page: page) { id, frame in
+      let controller = PreferencesWindowController(page: page, prewarmsOnShow: false) { id, frame in
         frames[id] = frame
       }
       let window = try #require(controller.window)

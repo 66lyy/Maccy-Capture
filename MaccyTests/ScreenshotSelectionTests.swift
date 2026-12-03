@@ -88,17 +88,18 @@ struct ScreenshotSelectionTests {
   }
 
   enum AutoScrollContent: Sendable {
-    case plain, hoverCard, animation
+    case plain, hoverCard, settling, animation
   }
 
   @MainActor
   private final class AnimationPhase {
     var firstFrameCaptures = 0
+    var transitionCaptures = 0
     var advance = false
   }
 
   @Test("Auto-scroll stops safely and exports only continuous page rows",
-        arguments: [false, true], [AutoScrollContent.plain, .hoverCard, .animation])
+        arguments: [false, true], [AutoScrollContent.plain, .hoverCard, .settling, .animation])
   func automaticScrollStopAndExport(up: Bool, content: AutoScrollContent) async throws {
     let display = Self.displays[1]
     let target = ScreenshotElementDetection.Window(pid: 42, frame: display.captureFrame, id: 17)
@@ -154,6 +155,9 @@ struct ScreenshotSelectionTests {
       captureRegion: { _, _, _ in
         let pixels: [UInt8]
         switch (content, pointerMoves > 0) {
+        case (.settling, true) where steps == 1 && animation.transitionCaptures < 2:
+          animation.transitionCaptures += 1
+          pixels = frame(at: offset, phase: animation.transitionCaptures)
         case (.hoverCard, true) where steps == 1 && !hoverFrameCaptured:
           hoverFrameCaptured = true
           pixels = frame(at: offset, phase: 1)

@@ -2,11 +2,15 @@ import Defaults
 import SwiftUI
 
 @MainActor
-final class PreferencesWindowController: NSWindowController {
+final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
   let navigation: PreferencesNavigation
+  private let prewarmsOnShow: Bool
+  private var prewarmTask: Task<Void, Never>?
 
-  init(page: PreferencesView.Page = .general, onLayout: PreferencesView.LayoutObserver? = nil) {
+  init(page: PreferencesView.Page = .general, prewarmsOnShow: Bool = true,
+       onLayout: PreferencesView.LayoutObserver? = nil) {
     navigation = PreferencesNavigation(page: page)
+    self.prewarmsOnShow = prewarmsOnShow
     let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 800)
     let availableWidth = visibleFrame.width - 24
     let availableHeight = visibleFrame.height - 24
@@ -48,14 +52,47 @@ final class PreferencesWindowController: NSWindowController {
     window.setFrameOrigin(NSPoint(x: visibleFrame.midX - window.frame.width / 2,
                                   y: visibleFrame.midY - window.frame.height / 2))
     super.init(window: window)
+    window.delegate = self
   }
 
   required init?(coder: NSCoder) { nil }
+
+  isolated deinit {
+    prewarmTask?.cancel()
+  }
 
   func show() {
     NSApp.activate()
     window?.makeKeyAndOrderFront(nil)
     window?.orderFrontRegardless()
+    if prewarmsOnShow { startPrewarming() }
+  }
+
+  func startPrewarming(initialDelay: Duration = .milliseconds(300), pageDelay: Duration = .milliseconds(120)) {
+    guard prewarmTask == nil, navigation.retainedPages.count < PreferencesView.Page.allCases.count else { return }
+    prewarmTask = Task { @MainActor [weak self] in
+      do {
+        try await Task.sleep(for: initialDelay)
+        for page in PreferencesView.Page.allCases {
+          try Task.checkCancellation()
+          while ScreenshotCapture.shared.isCapturing || AppState.shared.appDelegate?.panel?.isPresented == true
+            || NSEvent.pressedMouseButtons != 0 {
+            try await Task.sleep(for: .milliseconds(200))
+          }
+          self?.navigation.prepare(page)
+          self?.window?.contentView?.layoutSubtreeIfNeeded()
+          try await Task.sleep(for: pageDelay)
+        }
+      } catch {}
+      if !Task.isCancelled { self?.prewarmTask = nil }
+    }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    prewarmTask?.cancel()
+    prewarmTask = nil
+    window?.makeFirstResponder(nil)
+    navigation.releaseInactivePages()
   }
 }
 
@@ -75,10 +112,18 @@ final class PreferencesNavigation {
 
   func select(_ page: PreferencesView.Page) {
     guard selection != page else { return }
-    if !retainedPages.contains(page) {
-      retainedPages = [selection, page]
-    }
+    prepare(page)
     selection = page
+  }
+
+  func prepare(_ page: PreferencesView.Page) {
+    if !retainedPages.contains(page) {
+      retainedPages.append(page)
+    }
+  }
+
+  func releaseInactivePages() {
+    retainedPages = [selection]
   }
 }
 
@@ -178,7 +223,7 @@ struct PreferencesView: View {
               .padding(.horizontal, contentInset)
               .padding(.vertical, 16)
           }
-          .frame(maxHeight: retainedPage == page ? .infinity : 0)
+          .frame(maxHeight: .infinity)
           .opacity(retainedPage == page ? 1 : 0)
           .clipped()
           .allowsHitTesting(retainedPage == page)
@@ -224,7 +269,9 @@ struct PreferencesView: View {
     return Button {
       guard selection != page else { return }
       NSApp.keyWindow?.makeFirstResponder(nil)
-      navigation.select(page)
+      var transaction = Transaction(animation: nil)
+      transaction.disablesAnimations = true
+      withTransaction(transaction) { navigation.select(page) }
     } label: {
       HStack(spacing: 9) {
         Image(systemName: page.symbol)
@@ -245,6 +292,7 @@ struct PreferencesView: View {
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
+    .accessibilityIdentifier("preferences-navigation-\(page.id)")
     .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 

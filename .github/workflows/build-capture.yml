@@ -81,6 +81,7 @@ jobs:
             -only-testing:MaccyTests/LiquidGlassTests \
             -only-testing:MaccyTests/SoftwareUpdaterTests \
             -only-testing:MaccyTests/AppLanguageTests \
+            -only-testing:MaccyTests/PreferencesWindowTests \
             -only-testing:MaccyTests/ScreenshotCaptureTests \
             -only-testing:MaccyTests/ScreenshotSelectionTests \
             -only-testing:MaccyTests/ScreenshotAnnotationTests \
