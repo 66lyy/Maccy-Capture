@@ -13,3 +13,9 @@
 "FirstCopiedAt" = "首次复制时间";
 "NumberOfCopies" = "复制次数";
 "SortByTooltip" = "默认：上次复制时间。";
+"MemorySection" = "内存";
+"ImageCacheLimit" = "图片缓存上限：";
+"ImageCacheDisabled" = "不缓存";
+"ImageCacheUsage" = "缓存估算用量：";
+"ClearImageCache" = "释放缓存";
+"ImageCacheDescription" = "限制历史缩略图与预览的缓存，不是整个应用的内存上限。调低后会释放较早使用的缓存，不删除历史或修改原图。正在显示的图片、截图任务和数据库内存不计入。默认：64 MiB。";

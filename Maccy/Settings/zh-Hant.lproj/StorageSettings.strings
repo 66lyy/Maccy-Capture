@@ -12,3 +12,10 @@
 "FirstCopiedAt" = "首次拷貝時間";
 "NumberOfCopies" = "拷貝次數";
 "SortByTooltip" = "預設：上次拷貝時間。";
+"HistorySection" = "歷史記錄";
+"MemorySection" = "記憶體";
+"ImageCacheLimit" = "圖片快取上限：";
+"ImageCacheDisabled" = "不快取";
+"ImageCacheUsage" = "快取估計用量：";
+"ClearImageCache" = "釋放快取";
+"ImageCacheDescription" = "限制歷史縮圖與預覽的快取，並非整個應用程式的記憶體上限。調低後會釋放較早使用的快取，不刪除歷史或修改原圖。正在顯示的圖片、截圖工作和資料庫記憶體不計入。預設：64 MiB。";

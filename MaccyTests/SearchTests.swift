@@ -6,6 +6,8 @@ import Defaults
 extension SharedStateTests {
   @MainActor
   final class SearchTests {
+    nonisolated private static func isMainThread() -> Bool { Thread.isMainThread }
+
     let savedSearchMode = Defaults[.searchMode]
     let items: [Search.Searchable]
 
@@ -19,6 +21,96 @@ extension SharedStateTests {
 
     deinit {
       Defaults[.searchMode] = savedSearchMode
+    }
+
+    @Test("Search snapshots can be processed away from the main thread")
+    func backgroundEngine() async {
+      let identifier = UUID()
+      let snapshot = Search.Snapshot(id: identifier, title: "Quartz Harbor", recognizedText: nil,
+                                     textData: nil, isImage: false)
+      let result = await Task.detached {
+        let isBackground = !Self.isMainThread()
+        let matches = Search.Engine().search(string: "harbor", within: [snapshot], mode: .exact)
+        return (isBackground, matches.map(\.object.id))
+      }.value
+      #expect(result.0)
+      #expect(result.1 == [identifier])
+    }
+
+    @Test("Ordinary search snapshots omit unneeded image and code content")
+    func snapshotsOnlyReadRequestedContent() throws {
+      let item = HistoryItem(contents: [
+        HistoryItemContent(type: NSPasteboard.PasteboardType.png.rawValue, value: Data([1])),
+        HistoryItemContent(type: NSPasteboard.PasteboardType.string.rawValue, value: Data("let value = 1".utf8))
+      ])
+      let row = HistoryItemDecorator(item)
+      let search = Search()
+      let ordinary = try #require(search.snapshots([row], query: "value").first)
+      #expect(!ordinary.isImage)
+      #expect(ordinary.textData == nil)
+      #expect(ordinary.fingerprint == nil)
+      #expect(search.snapshots([row], query: "#image").first?.isImage == true)
+      let code = try #require(search.snapshots([row], query: "#code").first)
+      #expect(code.textData == Data("let value = 1".utf8))
+      #expect(code.fingerprint?.count == 32)
+      #expect(!code.isImage)
+    }
+
+    @Test("Cancelled searches do not return matches", arguments: ["", "harbor", "#code"])
+    func cancelledEngine(query: String) async {
+      let snapshot = Search.Snapshot(id: UUID(), title: "func harbor() {}", recognizedText: nil,
+                                     textData: Data("func harbor() {}".utf8), isImage: false,
+                                     fingerprint: Data([1]))
+      let matches = await Task.detached {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return Search.Engine().search(string: query, within: [snapshot], mode: .exact)
+      }.value
+      #expect(matches.isEmpty)
+    }
+
+    @Test("Pathological regular expressions stop within a bounded time")
+    func regexTimeBudget() async {
+      let snapshot = Search.Snapshot(id: UUID(), title: String(repeating: "a", count: 10_000) + "!",
+                                     recognizedText: nil, textData: nil, isImage: false)
+      let result = await Task.detached {
+        let started = ContinuousClock.now
+        let matches = Search.Engine().search(string: "(a+)+$", within: [snapshot], mode: .regexp)
+        return (started.duration(to: .now), matches.isEmpty)
+      }.value
+      #expect(result.0 < .seconds(2))
+      #expect(result.1)
+    }
+
+    @Test("Code classifications invalidate when content changes without changing row identity")
+    func changedClassificationFingerprint() async {
+      let identifier = UUID()
+      let result = await Task.detached {
+        let engine = Search.Engine()
+        let code = Search.Snapshot(id: identifier, title: "Same title", recognizedText: nil,
+                                   textData: Data("func harbor() {}".utf8), isImage: false, fingerprint: Data([1]))
+        let prose = Search.Snapshot(id: identifier, title: "Same title", recognizedText: nil,
+                                    textData: Data("A quiet harbor".utf8), isImage: false, fingerprint: Data([2]))
+        return [engine.search(string: "#code", within: [code], mode: .exact).count,
+                engine.search(string: "#code", within: [code], mode: .exact).count,
+                engine.search(string: "#code", within: [prose], mode: .exact).count,
+                engine.search(string: "#code", within: [code], mode: .exact).count]
+      }.value
+      #expect(result == [1, 1, 0, 1])
+    }
+
+    @Test("Snapshots without fingerprints do not reuse stale code classifications")
+    func missingClassificationFingerprint() async {
+      let identifier = UUID()
+      let result = await Task.detached {
+        let engine = Search.Engine()
+        let code = Search.Snapshot(id: identifier, title: "Same title", recognizedText: nil,
+                                   textData: Data("func harbor() {}".utf8), isImage: false)
+        let prose = Search.Snapshot(id: identifier, title: "Same title", recognizedText: nil,
+                                    textData: Data("A quiet harbor".utf8), isImage: false)
+        return [engine.search(string: "#code", within: [code], mode: .exact).count,
+                engine.search(string: "#code", within: [prose], mode: .exact).count]
+      }.value
+      #expect(result == [1, 0])
     }
 
     @Test("Image text matches without producing highlight ranges for an unrelated title",

@@ -43,3 +43,70 @@ struct FloatingPanelTests {
     }
   }
 }
+
+extension SharedStateTests {
+  @MainActor
+  struct PopupLifecycleTests {
+    @Test("Popup event monitoring can be disabled and enabled repeatedly")
+    func eventMonitoringRestarts() {
+      let popup = Popup(registerShortcut: false)
+      for _ in 0..<3 {
+        #expect(popup.isMonitoringEvents)
+        popup.deinitEventsMonitor()
+        popup.deinitEventsMonitor()
+        #expect(!popup.isMonitoringEvents)
+        popup.initEventsMonitor()
+        popup.initEventsMonitor()
+      }
+      #expect(popup.isMonitoringEvents)
+      popup.deinitEventsMonitor()
+    }
+
+    @Test("Local event monitoring does not retain the popup")
+    func popupReleasesOwner() {
+      weak var released: Popup?
+      autoreleasepool {
+        let popup = Popup(registerShortcut: false)
+        released = popup
+        #expect(popup.isMonitoringEvents)
+      }
+      #expect(released == nil)
+    }
+
+    @Test("Preview resize callbacks only receive changed finite pixel widths")
+    func resizeIgnoresDuplicatePixels() {
+      var contentWidths: [CGFloat] = []
+      var previewWidths: [CGFloat] = []
+      let controller = SlideoutController(onContentResize: { contentWidths.append($0) },
+                                          onSlideoutResize: { previewWidths.append($0) })
+      for width in [CGFloat(300), 300.1, 300.4, 301, .infinity, .nan, 100, 0] {
+        controller.contentWidth = width
+        controller.slideoutWidth = width
+      }
+      #expect(contentWidths == [300, 301, 200])
+      #expect(previewWidths == [300, 301, 200])
+      #expect(controller.contentWidth == 200)
+      #expect(controller.slideoutWidth == 200)
+    }
+
+    @Test("Waiting to open a preview does not retain its controller")
+    func autoOpenReleasesOwner() async throws {
+      try #require(AppDelegate.isTesting)
+      let savedEnabled = Defaults[.openPreviewAutomatically]
+      let savedDelay = Defaults[.previewDelay]
+      defer {
+        Defaults[.openPreviewAutomatically] = savedEnabled
+        Defaults[.previewDelay] = savedDelay
+      }
+      Defaults[.openPreviewAutomatically] = true
+      Defaults[.previewDelay] = 60_000
+      weak var released: SlideoutController?
+      var controller: SlideoutController? = SlideoutController(onContentResize: { _ in }, onSlideoutResize: { _ in })
+      released = controller
+      controller?.startAutoOpen()
+      try await Task.sleep(for: .milliseconds(20))
+      controller = nil
+      #expect(released == nil)
+    }
+  }
+}

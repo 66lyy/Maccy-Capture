@@ -4,6 +4,7 @@ import Vision
 
 nonisolated enum TextRecognition {
   typealias Operation = @Sendable (CGImage, Cancellation) throws -> String
+  typealias ClipboardOperation = @Sendable (Data?, URL?, Cancellation) throws -> String?
   private static let screenshotQueue = DispatchQueue(label: "local.maccy.capture.ocr", qos: .userInitiated)
   static let clipboardQueue = DispatchQueue(label: "org.p0deje.Maccy.textRecognition", qos: .utility)
 
@@ -16,10 +17,14 @@ nonisolated enum TextRecognition {
     private var cancelled = false
     private var request: VNRequest?
 
-    func checkCancellation() throws {
+    var isCancelled: Bool {
       lock.lock()
       defer { lock.unlock() }
-      if cancelled { throw CancellationError() }
+      return cancelled
+    }
+
+    func checkCancellation() throws {
+      if isCancelled { throw CancellationError() }
     }
 
     fileprivate func install(_ request: VNRequest?) throws {
@@ -45,14 +50,17 @@ nonisolated enum TextRecognition {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         screenshotQueue.async {
-          continuation.resume(with: Result {
-            try cancellation.checkCancellation()
-            guard let image = render() else { throw Failure.render }
-            try cancellation.checkCancellation()
-            let value = try operation(image, cancellation)
-            try cancellation.checkCancellation()
-            return value
-          })
+          let result = autoreleasepool {
+            Result {
+              try cancellation.checkCancellation()
+              guard let image = render() else { throw Failure.render }
+              try cancellation.checkCancellation()
+              let value = try operation(image, cancellation)
+              try cancellation.checkCancellation()
+              return value
+            }
+          }
+          continuation.resume(with: result)
         }
       }
     } onCancel: {
@@ -79,15 +87,29 @@ nonisolated enum TextRecognition {
     return try recognizeScreenshot(enlargedImage(image) ?? image, request: retry, cancellation: cancellation)
   }
 
-  static func recognizeClipboardImage(imageData: Data?, fileURL: URL?) async -> String? {
-    await withCheckedContinuation { continuation in
-      clipboardQueue.async {
-        do {
-          continuation.resume(returning: try performClipboardRecognition(imageData: imageData, fileURL: fileURL))
-        } catch {
-          continuation.resume(returning: nil)
+  static func recognizeClipboardImage(
+    imageData: Data?, fileURL: URL?, operation: @escaping ClipboardOperation = {
+      try performClipboardRecognition(imageData: $0, fileURL: $1, cancellation: $2)
+    }
+  ) async -> String? {
+    let cancellation = Cancellation()
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        clipboardQueue.async {
+          let result: String?
+          do {
+            try cancellation.checkCancellation()
+            result = try autoreleasepool { try operation(imageData, fileURL, cancellation) }
+            try cancellation.checkCancellation()
+          } catch {
+            continuation.resume(returning: nil)
+            return
+          }
+          continuation.resume(returning: result)
         }
       }
+    } onCancel: {
+      cancellation.cancel()
     }
   }
 
@@ -97,11 +119,16 @@ nonisolated enum TextRecognition {
     return request
   }
 
-  static func performClipboardRecognition(imageData: Data?, fileURL: URL?) throws -> String? {
+  static func performClipboardRecognition(
+    imageData: Data?, fileURL: URL?, cancellation: Cancellation = Cancellation()
+  ) throws -> String? {
+    try cancellation.checkCancellation()
     guard let data = imageData ?? fileURL?.localClipboardFileData() else { return nil }
+    try cancellation.checkCancellation()
     let request = accurateRequest()
     request.automaticallyDetectsLanguage = true
-    return try recognize(using: VNImageRequestHandler(data: data), request: request)?.joined(separator: "\n")
+    return try recognize(using: VNImageRequestHandler(data: data), request: request,
+                         cancellation: cancellation)?.joined(separator: "\n")
   }
 
   private static func recognizeScreenshot(

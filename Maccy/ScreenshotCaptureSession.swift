@@ -95,31 +95,89 @@ final class ScreenshotCaptureSession {
   static func captureSelection(
     on display: ScreenshotSelectionController.Display, rectangle: NSRect, excluding overlayIDs: Set<CGWindowID>
   ) async throws -> NSImage {
-    guard !AppDelegate.isTesting else { throw Failure.captureFailed }
-    let source = sourceRectangle(rectangle, displayFrame: display.captureFrame)
-    guard source.width >= 3, source.height >= 3, !overlayIDs.isEmpty else { throw Failure.captureFailed }
-    var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-    for _ in 0..<5 where !overlayIDs.isSubset(of: Set(content.windows.map(\.windowID))) {
-      try await Task.sleep(for: .milliseconds(50))
-      content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    try await SelectionCapture().capture(on: display, rectangle: rectangle, excluding: overlayIDs)
+  }
+
+  final class SelectionCapture {
+    struct Key: Equatable {
+      let displayID: CGDirectDisplayID
+      let displayFrame: CGRect
+      let source: CGRect
+      let pixels: CGRect
+      let overlayIDs: Set<CGWindowID>
     }
-    try Task.checkCancellation()
-    guard let screen = content.displays.first(where: { $0.displayID == display.displayID }) else {
-      throw Failure.captureFailed
+
+    struct Prepared {
+      let capture: @MainActor () async throws -> CGImage
     }
-    let overlays = content.windows.filter { overlayIDs.contains($0.windowID) }
-    guard Set(overlays.map(\.windowID)) == overlayIDs else { throw Failure.captureFailed }
-    let filter = SCContentFilter(display: screen, excludingWindows: overlays)
-    let configuration = SCStreamConfiguration()
-    configuration.sourceRect = source
-    let pixels = display.pixelBounds(for: rectangle)
-    configuration.width = Int(pixels.width)
-    configuration.height = Int(pixels.height)
-    guard configuration.width > 0, configuration.height > 0 else { throw Failure.captureFailed }
-    configuration.showsCursor = false
-    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-    try Task.checkCancellation()
-    return NSImage(cgImage: ScreenshotColorSpace.matchDisplay(image, profile: display.colorSpace), size: source.size)
+
+    private let prepare: @MainActor (Key) async throws -> Prepared
+    private var cached: (key: Key, prepared: Prepared)?
+    private var generation = 0
+
+    init(prepare: (@MainActor (Key) async throws -> Prepared)? = nil) {
+      self.prepare = prepare ?? Self.prepareCapture
+    }
+
+    func reset() {
+      generation &+= 1
+      cached = nil
+    }
+
+    func capture(
+      on display: ScreenshotSelectionController.Display, rectangle: NSRect, excluding overlayIDs: Set<CGWindowID>
+    ) async throws -> NSImage {
+      let source = sourceRectangle(rectangle, displayFrame: display.captureFrame)
+      let key = Key(displayID: display.displayID, displayFrame: display.captureFrame, source: source,
+                    pixels: display.pixelBounds(for: rectangle), overlayIDs: overlayIDs)
+      guard source.width >= 3, source.height >= 3, !overlayIDs.isEmpty,
+            key.pixels.width > 0, key.pixels.height > 0 else { throw Failure.captureFailed }
+      let expectedGeneration = generation
+      do {
+        try Task.checkCancellation()
+        let prepared: Prepared
+        if let cached, cached.key == key {
+          prepared = cached.prepared
+        } else {
+          cached = nil
+          prepared = try await prepare(key)
+          try Task.checkCancellation()
+          guard generation == expectedGeneration else { throw CancellationError() }
+          cached = (key, prepared)
+        }
+        let image = try await prepared.capture()
+        try Task.checkCancellation()
+        guard generation == expectedGeneration else { throw CancellationError() }
+        return NSImage(cgImage: ScreenshotColorSpace.matchDisplay(image, profile: display.colorSpace), size: source.size)
+      } catch {
+        if generation == expectedGeneration { reset() }
+        throw error
+      }
+    }
+
+    private static func prepareCapture(_ key: Key) async throws -> Prepared {
+      guard !AppDelegate.isTesting else { throw Failure.captureFailed }
+      var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      for _ in 0..<5 where !key.overlayIDs.isSubset(of: Set(content.windows.map(\.windowID))) {
+        try await Task.sleep(for: .milliseconds(50))
+        content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+      }
+      try Task.checkCancellation()
+      guard let screen = content.displays.first(where: { $0.displayID == key.displayID }) else {
+        throw Failure.captureFailed
+      }
+      let overlays = content.windows.filter { key.overlayIDs.contains($0.windowID) }
+      guard Set(overlays.map(\.windowID)) == key.overlayIDs else { throw Failure.captureFailed }
+      let filter = SCContentFilter(display: screen, excludingWindows: overlays)
+      let configuration = SCStreamConfiguration()
+      configuration.sourceRect = key.source
+      configuration.width = Int(key.pixels.width)
+      configuration.height = Int(key.pixels.height)
+      configuration.showsCursor = false
+      return Prepared {
+        try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+      }
+    }
   }
 
   static func captureWindows(

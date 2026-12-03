@@ -50,17 +50,21 @@ class Popup {
     return suitableHeight(for: 3 * Popup.itemHeight)
   }
 
-  private var eventsMonitor: Any?
+  @ObservationIgnored private var eventsMonitor: Any?
+
+  var isMonitoringEvents: Bool { eventsMonitor != nil }
 
   private var state: PopupState = .toggle
 
-  init() {
-    KeyboardShortcuts.onKeyDown(for: .popup, action: handleFirstKeyDown)
+  init(registerShortcut: Bool = true) {
+    if registerShortcut {
+      KeyboardShortcuts.onKeyDown(for: .popup) { [weak self] in self?.handleFirstKeyDown() }
+    }
     initEventsMonitor()
   }
 
   isolated deinit {
-      deinitEventsMonitor()
+    deinitEventsMonitor()
   }
 
   func initEventsMonitor() {
@@ -68,7 +72,10 @@ class Popup {
 
     self.eventsMonitor = NSEvent.addLocalMonitorForEvents(
       matching: [.flagsChanged, .keyDown],
-      handler: handleEvent
+      handler: { [weak self] event in
+        guard let self else { return event }
+        return self.handleEvent(event)
+      }
     )
   }
 
@@ -76,6 +83,7 @@ class Popup {
     guard let eventsMonitor else { return }
 
     NSEvent.removeMonitor(eventsMonitor)
+    self.eventsMonitor = nil
   }
 
   func open(height: CGFloat, at popupPosition: PopupPosition = Defaults[.popupPosition]) {

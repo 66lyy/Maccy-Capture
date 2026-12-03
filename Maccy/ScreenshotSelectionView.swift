@@ -811,7 +811,13 @@ final class ScreenshotPixelLoupe: NSView {
   }
 
   var source: CGImage? {
-    didSet { currentPixel = nil }
+    didSet {
+      currentPixel = nil
+      patch = nil
+      patchCrop = .zero
+      color = nil
+      needsDisplay = true
+    }
   }
   private(set) var color: Color?
   var copied: String? {

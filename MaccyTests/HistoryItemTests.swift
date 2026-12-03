@@ -67,6 +67,62 @@ private let objectReplacementTitleCases: [(input: String, title: String)] = [
 extension SharedStateTests {
   @MainActor
   struct HistoryItemTests {
+    @Test("Persisted fingerprints invalidate on content and type changes, including equal-length data")
+    func fingerprintInvalidation() throws {
+      let content = HistoryItemContent(type: "public.synthetic", value: Data("first".utf8))
+      let original = content.fingerprint
+      #expect(content.fingerprintDigest == original)
+      #expect(original.count == 32)
+      content.value = Data("other".utf8)
+      #expect(content.fingerprintDigest == nil)
+      let changed = content.fingerprint
+      #expect(changed != original)
+      content.type = "public.synthetic.other"
+      #expect(content.fingerprintDigest == nil)
+      #expect(content.fingerprint != changed)
+      content.value = nil
+      #expect(content.fingerprintDigest == nil)
+      let absent = content.fingerprint
+      content.value = Data()
+      #expect(content.fingerprintDigest == nil)
+      #expect(content.fingerprint != absent)
+    }
+
+    @Test("Fingerprint digest survives reopening a synthetic store and updates after reload")
+    func persistedFingerprint() throws {
+      let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: directory) }
+      let configuration = ModelConfiguration(url: directory.appendingPathComponent("Fingerprint.sqlite"))
+      let original = try writeFingerprint(to: configuration)
+      let container = try ModelContainer(for: HistoryItem.self, configurations: configuration)
+      let context = ModelContext(container)
+      let content = try #require(context.fetch(FetchDescriptor<HistoryItemContent>()).first)
+      #expect(content.fingerprintDigest == original)
+      #expect(content.fingerprint == original)
+      #expect(!context.hasChanges)
+      content.value = Data("replacement".utf8)
+      #expect(content.fingerprintDigest == nil)
+      let replacement = content.fingerprint
+      #expect(replacement != original)
+      try context.save()
+      let reloaded = ModelContext(container)
+      let saved = try #require(reloaded.fetch(FetchDescriptor<HistoryItemContent>()).first)
+      #expect(saved.fingerprintDigest == replacement)
+      #expect(saved.value == Data("replacement".utf8))
+    }
+
+    private func writeFingerprint(to configuration: ModelConfiguration) throws -> Data {
+      let container = try ModelContainer(for: HistoryItem.self, configurations: configuration)
+      let context = ModelContext(container)
+      let content = HistoryItemContent(type: "public.synthetic", value: Data(repeating: 0x5A, count: 1_048_576))
+      context.insert(HistoryItem(contents: [content]))
+      let digest = content.fingerprint
+      #expect(content.fingerprintDigest?.count == 32)
+      try context.save()
+      return digest
+    }
+
     @Test("History image export preserves PNG data and the original color image dimensions")
     func historyImageExport() throws {
       let image = textImage("History image export")
@@ -95,6 +151,12 @@ extension SharedStateTests {
       let entries = try context.fetch(FetchDescriptor<HistoryItem>())
       try #require(entries.count == 2)
       #expect(entries.allSatisfy { $0.recognizedText == nil })
+      #expect(entries.flatMap(\.contents).allSatisfy { $0.fingerprintDigest == nil })
+      for content in entries.flatMap(\.contents) {
+        #expect(content.fingerprint.count == 32)
+        #expect(content.fingerprintDigest != nil)
+      }
+      try context.save()
 
       let rows = entries.map { HistoryItemDecorator($0) }
       let originalSearchMode = Defaults[.searchMode]

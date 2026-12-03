@@ -23,6 +23,8 @@ struct HistoryItemView: View {
   }
 
   @Default(.showHexColorSwatch) private var showHexColorSwatch
+  @Default(.imageMaxHeight) private var imageMaxHeight
+  @State private var displayedThumbnail: NSImage?
   @Environment(AppState.self) private var appState
 
   private var colorSwatchImage: NSImage? {
@@ -46,8 +48,8 @@ struct HistoryItemView: View {
       id: item.id,
       selectionId: item.id,
       appIcon: item.applicationImage,
-      image: item.thumbnailImage,
-      accessoryImage: item.thumbnailImage != nil ? nil : colorSwatchImage,
+      image: displayedThumbnail,
+      accessoryImage: displayedThumbnail != nil ? nil : colorSwatchImage,
       attributedTitle: item.attributedTitle,
       shortcuts: item.shortcuts,
       isSelected: item.isSelected,
@@ -59,9 +61,12 @@ struct HistoryItemView: View {
     }
     .accessibilityIdentifier("copy-history-item")
     .buttonAction(performSelect)
-    .onAppear {
-      item.ensureThumbnailImage()
+    .task(id: imageMaxHeight) {
+      let image = await item.asyncGetThumbnailImage()
+      guard !Task.isCancelled else { return }
+      displayedThumbnail = image
     }
+    .onDisappear { displayedThumbnail = nil }
     .accessibilityAction(named: Text(item.isPinned ? "history_item_unpin_action" : "history_item_pin_action")) {
       appState.history.togglePin(item)
     }

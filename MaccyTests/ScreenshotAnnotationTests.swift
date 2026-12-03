@@ -100,6 +100,93 @@ struct ScreenshotAnnotationTests {
     #expect(window.recognitionResults?.textView.string == "Result 2")
   }
 
+  @Test("Cancelling clipboard OCR cancels the operation and discards late text")
+  func clipboardRecognitionCancellation() async throws {
+    let probe = SlowRecognition()
+    let source = try #require(ScreenshotAnnotationDocument(image: fixture())).sourceImage
+    var events = probe.events.makeAsyncIterator()
+    let task = Task {
+      await TextRecognition.recognizeClipboardImage(imageData: nil, fileURL: nil) { _, _, cancellation in
+        try probe.recognize(source, cancellation: cancellation)
+      }
+    }
+    #expect(await events.next() == 1)
+    task.cancel()
+    #expect(probe.isCancelled)
+    probe.release.signal()
+    #expect(await task.value == nil)
+    let cancellation = TextRecognition.Cancellation()
+    cancellation.cancel()
+    #expect(throws: CancellationError.self) {
+      try TextRecognition.performClipboardRecognition(imageData: Data(), fileURL: nil, cancellation: cancellation)
+    }
+  }
+
+  @Test("Cancelling annotation exports propagates into the background worker")
+  func backgroundExportCancellation() async throws {
+    let (events, continuation) = AsyncStream<Void>.makeStream()
+    let release = DispatchSemaphore(value: 0)
+    let task = Task {
+      try await ScreenshotAnnotationDocument.RenderSnapshot.performExport {
+        continuation.yield(())
+        release.wait()
+        try Task.checkCancellation()
+        return true
+      }
+    }
+    var iterator = events.makeAsyncIterator()
+    _ = await iterator.next()
+    task.cancel()
+    release.signal()
+    await #expect(throws: CancellationError.self) { try await task.value }
+  }
+
+  @Test("Clipboard OCR cancelled before execution does not invoke the recognizer")
+  func cancelledClipboardRecognitionSkipsWork() async {
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return await TextRecognition.recognizeClipboardImage(imageData: nil, fileURL: nil) { _, _, _ in
+        Issue.record("A cancelled OCR request must not reach the recognition operation")
+        return "Unexpected"
+      }
+    }
+    #expect(await task.value == nil)
+  }
+
+  @Test("Annotation export cancelled before execution does not start its worker")
+  func cancelledExportSkipsWork() async {
+    let task = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await ScreenshotAnnotationDocument.RenderSnapshot.performExport {
+        Issue.record("A cancelled export must not start rendering or writing")
+        return true
+      }
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+  }
+
+  @Test("Magnifier compositing only allocates the sampled region and keeps covered pixels identical")
+  func boundedMagnifierRaster() throws {
+    let document = try #require(ScreenshotAnnotationDocument(image: fixture()))
+    #expect(document.append(.init(tool: .mosaic, points: [NSPoint(x: 90, y: 60), NSPoint(x: 170, y: 105)], lineWidth: 20)))
+    #expect(document.append(.init(tool: .redact, points: [NSPoint(x: 110, y: 65), NSPoint(x: 130, y: 95)])))
+    #expect(document.append(.init(tool: .magnifier, points: [NSPoint(x: 60, y: 30), NSPoint(x: 160, y: 130)], zoom: 3)))
+    let snapshot = document.renderSnapshot()
+    let bounded = try #require(ScreenshotAnnotationDocument.lensRegion(snapshot.source, marks: snapshot.marks))
+    let full = try #require(ScreenshotAnnotationDocument.lensSource(snapshot.source, marks: snapshot.marks))
+    #expect(bounded.image.width < full.width && bounded.image.height < full.height)
+    let crop = CGRect(x: bounded.frame.minX, y: CGFloat(full.height) - bounded.frame.maxY,
+                      width: bounded.frame.width, height: bounded.frame.height)
+    let expected = try #require(full.cropping(to: crop))
+    let expectedBitmap = NSBitmapImageRep(cgImage: expected)
+    let actualBitmap = NSBitmapImageRep(cgImage: bounded.image)
+    for row in 0..<expected.height {
+      for column in 0..<expected.width {
+        #expect(actualBitmap.colorAt(x: column, y: row) == expectedBitmap.colorAt(x: column, y: row))
+      }
+    }
+  }
+
   @Test("Sendable render snapshots reuse unchanged pixels and encode annotated images off-main")
   func renderSnapshot() async throws {
     let document = try #require(ScreenshotAnnotationDocument(image: fixture()))

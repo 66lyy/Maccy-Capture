@@ -22,14 +22,14 @@ struct AppearanceSettingsPane: View {
 
   @State private var screens = NSScreen.screens
 
-  private let imageHeightFormatter: NumberFormatter = {
+  private static let imageHeightFormatter: NumberFormatter = {
     let formatter = NumberFormatter()
     formatter.minimum = 1
     formatter.maximum = 200
     return formatter
   }()
 
-  private let previewDelayFormatter: NumberFormatter = {
+  private static let previewDelayFormatter: NumberFormatter = {
     let formatter = NumberFormatter()
     formatter.minimum = 200
     formatter.maximum = 100_000
@@ -37,7 +37,7 @@ struct AppearanceSettingsPane: View {
   }()
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    LazyVStack(alignment: .leading, spacing: 18) {
       placement
       previews
       interface
@@ -106,7 +106,7 @@ struct AppearanceSettingsPane: View {
     PreferencesGroup(title: label("PreviewSection"), symbol: "photo.on.rectangle") {
       PreferencesRow(title: label("ImageHeight")) {
         HStack {
-          TextField("", value: $imageHeight, formatter: imageHeightFormatter)
+          TextField("", value: $imageHeight, formatter: Self.imageHeightFormatter)
             .frame(width: 74)
             .help(label("ImageHeightTooltip"))
             .accessibilityLabel(label("ImageHeight"))
@@ -122,7 +122,7 @@ struct AppearanceSettingsPane: View {
 
       PreferencesRow(title: label("PreviewDelay")) {
         HStack {
-          TextField("", value: $previewDelay, formatter: previewDelayFormatter)
+          TextField("", value: $previewDelay, formatter: Self.previewDelayFormatter)
             .frame(width: 74)
             .help(label("PreviewDelayTooltip"))
             .accessibilityLabel(label("PreviewDelay"))
@@ -325,13 +325,14 @@ struct AnnotationToolSettings: View {
   private var tools: [Tool] { Tool.toolbarTools(order: order, disabled: []) }
 
   var body: some View {
+    let coordinateSpace = groupCoordinateSpace
     VStack(alignment: .leading, spacing: 10) {
       ForEach(Group.ordered(groupOrder), id: \.self) { group in
         groupRows(group)
           .opacity(draggedGroup == group ? 0.7 : 1)
           .offset(y: draggedGroup == group ? groupOffset : 0)
           .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.frame(in: .named(groupCoordinateSpace)).minY
+            proxy.frame(in: .named(coordinateSpace)).minY
           } action: { position in
             groupPositions[group] = position
           }

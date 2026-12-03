@@ -415,16 +415,39 @@ final class ScreenshotAnnotationDocument {
     let source: CGImage
     let marks: [RenderMark]
 
+    nonisolated static func performExport<Value: Sendable>(
+      _ operation: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+      try Task.checkCancellation()
+      let worker = Task.detached(priority: .userInitiated) {
+        try Task.checkCancellation()
+        let result = try autoreleasepool(invoking: operation)
+        try Task.checkCancellation()
+        return result
+      }
+      return try await withTaskCancellationHandler {
+        let result = try await worker.value
+        try Task.checkCancellation()
+        return result
+      } onCancel: {
+        worker.cancel()
+      }
+    }
+
     nonisolated static func pngData(_ image: CGImage) -> Data? {
+      guard !Task.isCancelled else { return nil }
       let data = NSMutableData()
       guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
       else { return nil }
       CGImageDestinationAddImage(destination, image, nil)
+      guard !Task.isCancelled else { return nil }
       guard CGImageDestinationFinalize(destination) else { return nil }
+      guard !Task.isCancelled else { return nil }
       return data as Data
     }
 
     nonisolated func render(croppingTo crop: CGRect? = nil) -> CGImage? {
+      guard !Task.isCancelled else { return nil }
       let sourceBounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
       let pixels = crop?.integral.intersection(sourceBounds) ?? sourceBounds
       guard !pixels.isEmpty else { return nil }
@@ -437,9 +460,16 @@ final class ScreenshotAnnotationDocument {
       context.interpolationQuality = .high
       context.translateBy(x: -pixels.minX, y: pixels.maxY - CGFloat(source.height))
       context.draw(source, in: sourceBounds)
-      let lens = ScreenshotAnnotationDocument.lensSource(source, marks: marks)
-      for mark in marks where mark.tool != .redact { ScreenshotAnnotationDocument.drawRenderedMark(mark, source: lens, in: context) }
-      for mark in marks where mark.tool == .redact { ScreenshotAnnotationDocument.drawRenderedMark(mark, source: lens, in: context) }
+      guard !Task.isCancelled else { return nil }
+      let lens = ScreenshotAnnotationDocument.lensRegion(source, marks: marks)
+      for mark in marks where mark.tool != .redact {
+        guard !Task.isCancelled else { return nil }
+        ScreenshotAnnotationDocument.drawRenderedMark(mark, source: lens?.image, sourceFrame: lens?.frame, in: context)
+      }
+      for mark in marks where mark.tool == .redact {
+        guard !Task.isCancelled else { return nil }
+        ScreenshotAnnotationDocument.drawRenderedMark(mark, source: lens?.image, sourceFrame: lens?.frame, in: context)
+      }
       return context.makeImage()
     }
   }
@@ -477,10 +507,10 @@ final class ScreenshotAnnotationDocument {
     let rendered = visibleMarks.map(RenderMark.init)
     let lens = cachedLensSource(marks: rendered)
     for mark in rendered where mark.tool != .redact {
-      Self.drawRenderedMark(mark, source: lens, in: context)
+      Self.drawRenderedMark(mark, source: lens?.image, sourceFrame: lens?.frame, in: context)
     }
     for mark in rendered where mark.tool == .redact {
-      Self.drawRenderedMark(mark, source: lens, in: context)
+      Self.drawRenderedMark(mark, source: lens?.image, sourceFrame: lens?.frame, in: context)
     }
   }
 
@@ -491,7 +521,12 @@ final class ScreenshotAnnotationDocument {
     let color: CGColor
   }
 
-  private var lensCache: (covers: [CoverKey], image: CGImage?)?
+  nonisolated struct LensRegion {
+    let image: CGImage
+    let frame: CGRect
+  }
+
+  private var lensCache: (covers: [CoverKey], frame: CGRect, region: LensRegion?)?
   private var mosaicCache: (bounds: CGRect, blockSize: CGFloat, image: CGImage?)?
   private(set) var lensSourceRenders = 0
   private(set) var previewMosaicRenders = 0
@@ -504,16 +539,52 @@ final class ScreenshotAnnotationDocument {
     return image
   }
 
-  private func cachedLensSource(marks: [RenderMark]) -> CGImage? {
-    guard marks.contains(where: { $0.tool == .magnifier }) else { return nil }
+  private func cachedLensSource(marks: [RenderMark]) -> LensRegion? {
+    guard marks.contains(where: { $0.tool == .magnifier }) else {
+      lensCache = nil
+      return nil
+    }
     let covers = Self.covers(marks).map {
       CoverKey(tool: $0.tool, bounds: $0.shapeBounds, lineWidth: $0.lineWidth, color: $0.color)
     }
-    if let lensCache, lensCache.covers == covers { return lensCache.image }
-    let image = Self.lensSource(sourceImage, marks: marks)
+    let frame = Self.lensSampleFrame(sourceImage, marks: marks)
+    if let lensCache, lensCache.covers == covers, lensCache.frame == frame { return lensCache.region }
+    let region = Self.lensRegion(sourceImage, marks: marks)
     lensSourceRenders += 1
-    lensCache = (covers, image)
-    return image
+    lensCache = (covers, frame, region)
+    return region
+  }
+
+  nonisolated static func lensSampleFrame(_ source: CGImage, marks: [RenderMark]) -> CGRect {
+    let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+    return marks.filter { $0.tool == .magnifier }.reduce(CGRect.null) { region, mark in
+      let lens = mark.shapeBounds
+      let zoom = max(1, mark.zoom)
+      let sample = CGRect(x: lens.midX - lens.width / zoom / 2, y: lens.midY - lens.height / zoom / 2,
+                          width: lens.width / zoom, height: lens.height / zoom)
+      return region.union(sample.insetBy(dx: -2, dy: -2).integral.intersection(bounds))
+    }.intersection(bounds)
+  }
+
+  nonisolated static func lensRegion(_ source: CGImage, marks: [RenderMark]) -> LensRegion? {
+    guard !Task.isCancelled else { return nil }
+    let frame = lensSampleFrame(source, marks: marks)
+    guard !frame.isEmpty, !frame.isNull else { return nil }
+    let covers = covers(marks).filter { $0.shapeBounds.integral.intersects(frame) }
+    let sourceBounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+    if covers.isEmpty { return LensRegion(image: source, frame: sourceBounds) }
+    guard let context = CGContext(data: nil, width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8,
+      bytesPerRow: 0, space: ScreenshotColorSpace.rgb(source.colorSpace),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    context.translateBy(x: -frame.minX, y: -frame.minY)
+    context.interpolationQuality = .high
+    context.draw(source, in: sourceBounds)
+    for mark in covers {
+      guard !Task.isCancelled else { return nil }
+      drawRenderedMark(mark, source: nil, in: context)
+    }
+    guard let image = context.makeImage() else { return nil }
+    return LensRegion(image: image, frame: frame)
   }
 
   nonisolated private static func covers(_ marks: [RenderMark]) -> [RenderMark] {
@@ -522,7 +593,7 @@ final class ScreenshotAnnotationDocument {
 
   // A magnifier enlarges the screenshot with every mosaic and solid cover applied, so it never reveals hidden content.
   nonisolated static func lensSource(_ source: CGImage, marks: [RenderMark]) -> CGImage? {
-    guard marks.contains(where: { $0.tool == .magnifier }) else { return nil }
+    guard !Task.isCancelled, marks.contains(where: { $0.tool == .magnifier }) else { return nil }
     let covers = covers(marks)
     guard !covers.isEmpty else { return source }
     guard let context = CGContext(
@@ -532,11 +603,16 @@ final class ScreenshotAnnotationDocument {
           ) else { return nil }
     context.interpolationQuality = .high
     context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
-    for mark in covers { drawRenderedMark(mark, source: nil, in: context) }
+    for mark in covers {
+      guard !Task.isCancelled else { return nil }
+      drawRenderedMark(mark, source: nil, in: context)
+    }
     return context.makeImage()
   }
 
-  nonisolated private static func drawRenderedMark(_ mark: RenderMark, source: CGImage?, in context: CGContext) {
+  nonisolated private static func drawRenderedMark(
+    _ mark: RenderMark, source: CGImage?, sourceFrame: CGRect? = nil, in context: CGContext
+  ) {
     guard let first = mark.points.first else { return }
     let last = mark.points.last ?? first
     context.saveGState()
@@ -600,9 +676,10 @@ final class ScreenshotAnnotationDocument {
       context.clip()
       context.interpolationQuality = .high
       if let source {
+        let frame = sourceFrame ?? CGRect(x: 0, y: 0, width: source.width, height: source.height)
         context.draw(source, in: CGRect(
-          x: lens.midX * (1 - zoom), y: lens.midY * (1 - zoom),
-          width: CGFloat(source.width) * zoom, height: CGFloat(source.height) * zoom
+          x: lens.midX * (1 - zoom) + frame.minX * zoom, y: lens.midY * (1 - zoom) + frame.minY * zoom,
+          width: frame.width * zoom, height: frame.height * zoom
         ))
       } else {
         context.setFillColor(CGColor(gray: 0.5, alpha: 1))

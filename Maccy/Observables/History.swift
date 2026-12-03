@@ -38,18 +38,12 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   var searchQuery: String = "" {
     didSet(previousSearchQuery) {
       guard searchQuery != previousSearchQuery else { return }
+      searchTask?.cancel()
+      searchGeneration &+= 1
       let query = searchQuery
-      throttler.throttle { [self] in
-        guard query == searchQuery else { return }
-        updateSearchResults()
-
-        if searchQuery.isEmpty {
-          AppState.shared.navigator.select(item: firstUnpinnedItem)
-        } else {
-          AppState.shared.navigator.highlightFirst()
-        }
-
-        AppState.shared.popup.needsResize = true
+      throttler.throttle { [weak self] in
+        guard let self, query == searchQuery else { return }
+        updateSearchResults(selection: .first)
       }
     }
   }
@@ -72,6 +66,11 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   }
 
   private let search = Search()
+  private enum SearchSelectionPolicy { case preserve, first, firstIfAvailable }
+  @ObservationIgnored private let searchWorker = Search.Worker()
+  @ObservationIgnored private var searchTask: Task<Void, Never>?
+  @ObservationIgnored private var searchGeneration = 0
+  @ObservationIgnored private var searchSelectionPolicy: SearchSelectionPolicy = .preserve
   private let sorter = Sorter()
   private let throttler = Throttler(minimumDelay: 0.2)
   private let pinManager = PinManager()
@@ -91,6 +90,9 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     let contents: [HistoryItemContent]
     let fingerprint: Set<Data>
   }
+
+  static let maximumSessionAliases = 4_096
+  @ObservationIgnored private var sessionAliases: [Int] = []
 
   @ObservationIgnored private var duplicateIndex: [Data: Set<ObjectIdentifier>] = [:]
   @ObservationIgnored private var indexedItems: [ObjectIdentifier: IndexedItem] = [:]
@@ -141,13 +143,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       }
     }
 
-    Task {
-      for await _ in Defaults.updates(.imageMaxHeight, initial: false) {
-        for item in items {
-          item.cleanupImages()
-        }
-      }
-    }
   }
 
   @MainActor
@@ -175,6 +170,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
         task.cancel()
       }
       try runLoad(generation: generation)
+      await searchTask?.value
     } catch is CancellationError where generation != loadGeneration {
       try Task.checkCancellation()
     }
@@ -188,19 +184,21 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   private func runLoad(generation: Int) throws {
     try checkLoad(generation: generation)
 
-    let descriptor = FetchDescriptor<HistoryItem>()
-    let results = try Storage.shared.context.fetch(descriptor)
-    try checkLoad(generation: generation)
-    let maxSize = Defaults[.size]
-    var unpinnedCount = 0
-    var exceedingItems: [HistoryItem] = []
-    let retainedItems = sorter.sort(results).filter { item in
-      guard item.pin == nil else { return true }
-      unpinnedCount += 1
-      guard unpinnedCount > maxSize else { return true }
-      exceedingItems.append(item)
-      return false
+    let context = Storage.shared.context
+    let sort: [SortDescriptor<HistoryItem>] = switch Defaults[.sortBy] {
+    case .firstCopiedAt: [SortDescriptor(\HistoryItem.firstCopiedAt, order: .reverse)]
+    case .lastCopiedAt: [SortDescriptor(\HistoryItem.lastCopiedAt, order: .reverse)]
+    case .numberOfCopies: [SortDescriptor(\HistoryItem.numberOfCopies, order: .reverse)]
     }
+    let maxSize = max(0, Defaults[.size])
+    var descriptor = FetchDescriptor<HistoryItem>(predicate: #Predicate { $0.pin == nil }, sortBy: sort)
+    descriptor.fetchLimit = max(1, maxSize)
+    let unpinned = maxSize == 0 ? [] : try context.fetch(descriptor)
+    let pinned = try context.fetch(FetchDescriptor<HistoryItem>(predicate: #Predicate { $0.pin != nil }))
+    descriptor.fetchLimit = nil
+    descriptor.fetchOffset = maxSize
+    let exceedingItems = try context.fetch(descriptor)
+    let retainedItems = sorter.sort(pinned + unpinned)
     try checkLoad(generation: generation)
     let decorators = try retainedItems.map {
       try Task.checkCancellation()
@@ -215,12 +213,21 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     allUnpinnedItems = decorators.filter(\.isUnpinned)
     unpinnedSortBy = Defaults[.sortBy]
     if searchQuery.isEmpty {
+      searchTask?.cancel()
+      searchGeneration &+= 1
       filteredPinnedItems = allPinnedItems
       filteredUnpinnedItems = allUnpinnedItems
     } else {
       updateSearchResults()
     }
     rebuildDuplicateIndex(decorators)
+    if context.hasChanges {
+      do {
+        try context.save()
+      } catch {
+        logger.warning("Unable to save history lookup metadata")
+      }
+    }
 
     updateShortcuts()
     // Ensure that panel size is proper *after* loading all items.
@@ -290,7 +297,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     let existingItemLimit = max(Defaults[.size], reservedSlots) - reservedSlots
     limitHistorySize(to: existingItemLimit)
 
-    sessionLog[Clipboard.shared.changeCount] = item
+    recordSessionAlias(Clipboard.shared.changeCount, item: item)
 
     let itemDecorator: HistoryItemDecorator
     if let pin = item.pin {
@@ -372,6 +379,9 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       for orphan in try context.fetch(orphaned) { context.delete(orphan) }
       for item in try context.fetch(descriptor) { context.delete(item) }
     }
+    searchTask?.cancel()
+    searchGeneration &+= 1
+    searchSelectionPolicy = .preserve
 
     for row in removed {
       ocrCoordinator.cancel(row.item)
@@ -379,6 +389,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       cleanup(row)
     }
     for key in removedAliases { sessionLog.removeValue(forKey: key) }
+    sessionAliases.removeAll { sessionLog[$0] == nil }
     allUnpinnedItems.removeAll()
     filteredUnpinnedItems.removeAll()
     if includingPinned {
@@ -458,6 +469,17 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     let changeCounts = sessionLog.filter { predicate($0.value) }.map(\.key)
     for changeCount in changeCounts {
       sessionLog[changeCount] = replacement
+    }
+    if replacement == nil { sessionAliases.removeAll { sessionLog[$0] == nil } }
+  }
+
+  func recordSessionAlias(_ changeCount: Int, item: HistoryItem) {
+    if sessionLog[changeCount] == nil { sessionAliases.append(changeCount) }
+    sessionLog[changeCount] = item
+    if sessionAliases.count > Self.maximumSessionAliases {
+      let excess = sessionAliases.count - Self.maximumSessionAliases
+      for key in sessionAliases.prefix(excess) { sessionLog.removeValue(forKey: key) }
+      sessionAliases.removeFirst(excess)
     }
   }
 
@@ -665,6 +687,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       for content in contents {
         _ = content.type
         _ = content.value
+        _ = content.fingerprintDigest
       }
       return decorator.item.comparableContentFingerprint
     } onChange: { [weak self] in
@@ -715,15 +738,52 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     return nil
   }
 
-  private func updateSearchResults() {
-    filteredPinnedItems = filteredItems(
-      from: search.search(string: searchQuery, within: allPinnedItems)
-    )
-    filteredUnpinnedItems = filteredItems(
-      from: search.search(string: searchQuery, within: allUnpinnedItems)
-    )
-
-    updateUnpinnedShortcuts()
+  private func updateSearchResults(selection: SearchSelectionPolicy = .preserve) {
+    searchTask?.cancel()
+    searchGeneration &+= 1
+    if selection == .first || (selection == .firstIfAvailable && searchSelectionPolicy == .preserve) {
+      searchSelectionPolicy = selection
+    }
+    let generation = searchGeneration
+    let query = searchQuery
+    guard !query.isEmpty else {
+      filteredPinnedItems = allPinnedItems
+      filteredUnpinnedItems = allUnpinnedItems
+      for row in items { row.highlight("", []) }
+      updateUnpinnedShortcuts()
+      if searchSelectionPolicy == .first, self === Self.shared {
+        AppState.shared.navigator.select(item: firstUnpinnedItem)
+      }
+      searchSelectionPolicy = .preserve
+      AppState.shared.popup.needsResize = true
+      return
+    }
+    let pinned = allPinnedItems
+    let unpinned = allUnpinnedItems
+    let pinnedSnapshots = search.snapshots(pinned, query: query)
+    let unpinnedSnapshots = search.snapshots(unpinned, query: query)
+    let mode = Defaults[.searchMode]
+    let worker = searchWorker
+    searchTask = Task { [weak self] in
+      let matches = await worker.search(string: query, pinned: pinnedSnapshots, unpinned: unpinnedSnapshots, mode: mode)
+      guard !Task.isCancelled, let self, generation == searchGeneration, query == searchQuery else { return }
+      let pinnedIDs = Set(pinned.map(\.id))
+      let rows = Dictionary(uniqueKeysWithValues: (allPinnedItems + allUnpinnedItems).map { ($0.id, $0) })
+      let results = matches.compactMap { match -> Search.SearchResult? in
+        guard let row = rows[match.object.id], row.title == match.object.title else { return nil }
+        return Search.SearchResult(score: match.score, object: row, ranges: match.ranges)
+      }
+      filteredPinnedItems = filteredItems(from: results.filter { pinnedIDs.contains($0.object.id) })
+      filteredUnpinnedItems = filteredItems(from: results.filter { !pinnedIDs.contains($0.object.id) })
+      updateUnpinnedShortcuts()
+      if self === Self.shared,
+         searchSelectionPolicy == .first || (searchSelectionPolicy == .firstIfAvailable && !items.isEmpty) {
+        AppState.shared.navigator.highlightFirst()
+      }
+      searchSelectionPolicy = .preserve
+      AppState.shared.popup.needsResize = true
+      searchTask = nil
+    }
   }
 
   private func filteredItems(from results: [Search.SearchResult]) -> [HistoryItemDecorator] {
@@ -795,10 +855,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     }
     if !searchQuery.isEmpty {
       let hadResults = !items.isEmpty
-      updateSearchResults()
-      if !hadResults && !items.isEmpty && self === Self.shared {
-        AppState.shared.navigator.highlightFirst()
-      }
+      updateSearchResults(selection: hadResults ? .preserve : .firstIfAvailable)
       AppState.shared.popup.needsResize = true
     }
     do {
@@ -806,6 +863,10 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     } catch {
       logger.error("Failed to save recognized image text")
     }
+  }
+
+  func waitForSearch() async {
+    await searchTask?.value
   }
 
   private func updateUnpinnedShortcuts() {

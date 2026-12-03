@@ -324,12 +324,12 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
     let snapshot = canvas.document.renderSnapshot()
     let crop = canvas.pinCrop
     exportTask = Task { [weak self] in
-      let result = await Task.detached(priority: .userInitiated) {
+      let result = try? await ScreenshotAnnotationDocument.RenderSnapshot.performExport {
         guard let image = snapshot.render(croppingTo: crop) else { return nil as (CGImage, Data?)? }
         if action == .apply { return (image, nil) }
         guard let data = ScreenshotAnnotationDocument.RenderSnapshot.pngData(image) else { return nil }
         return (image, data)
-      }.value
+      }
       guard let self, !isFinished, !Task.isCancelled else { return }
       defer { exportTask = nil }
       guard let (rendered, data) = result else { showOutputError(); return }
@@ -423,14 +423,19 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
       let snapshot = canvas.document.renderSnapshot()
       let crop = canvas.pinCrop
       self.exportTask = Task { [weak self] in
-        let result = await Task.detached(priority: .userInitiated) {
-          Result {
+        let result: Result<Void, any Error>
+        do {
+          try await ScreenshotAnnotationDocument.RenderSnapshot.performExport {
             guard let image = snapshot.render(croppingTo: crop),
                   let data = ScreenshotAnnotationDocument.RenderSnapshot.pngData(image)
             else { throw ScreenshotExportFailure.render }
+            try Task.checkCancellation()
             try data.write(to: url, options: .atomic)
           }
-        }.value
+          result = .success(())
+        } catch {
+          result = .failure(error)
+        }
         guard let self, !isFinished, !Task.isCancelled else { return }
         exportTask = nil
         if case .failure = result { showOutputError() }

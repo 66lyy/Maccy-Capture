@@ -1,5 +1,15 @@
 "ScreenshotLongFinishScrolling" = "结束滚动并编辑";
 "ScreenshotLongAutoScroll" = "自动滚动";
+"ScreenshotLongSpeed" = "滚动速度";
+"ScreenshotLongSpeedSlow" = "慢速";
+"ScreenshotLongSpeedStandard" = "标准";
+"ScreenshotLongSpeedFast" = "快速";
+"ScreenshotLongStatusReady" = "就绪";
+"ScreenshotLongStatusCapturing" = "正在采集";
+"ScreenshotLongStatusAttention" = "请查看提示";
+"PinnedFitToScreen" = "适合屏幕";
+"PinnedActualSize" = "原始大小（100%）";
+"PinnedDragToPan" = "拖动查看";
 "ScreenshotLongUp" = "向上";
 "ScreenshotLongDown" = "向下";
 "ScreenshotLongEdit" = "编辑";
@@ -84,7 +94,7 @@
 "PinScreenshot" = "截图并贴屏：";
 "PinClipboardImage" = "贴出剪贴板图片：";
 "ScreenshotHelp" = "按 Esc 取消截图。直接拖动可移动贴图，按住 Option 拖动可导出，双击可关闭。滚轮调节透明度，按住 Option 滚动或双指捏合可缩放，在缩略图栈上滚动可切换贴图。右键可标注、裁剪或开启鼠标穿透。请只运行一个版本的 Maccy，避免快捷键冲突。";
-"ScreenshotZoomHelp" = "直接拖动可移动贴图，按住 Option 拖动可导出 PNG，双击可关闭。右键可标注或裁剪。滚轮、双指滚动或捏合可缩放，按住 Option 滚动可调节透明度。";
+"ScreenshotZoomHelp" = "滚轮、双指滚动或捏合可缩放，Option＋滚动调节透明度。放大后拖动查看局部，Command＋拖动移动窗口。右键可适合屏幕、查看原始大小或编辑。Option＋拖动导出 PNG，双击关闭。";
 "PinnedStackHelp" = "直接拖动可移动贴图栈，滚动可切换贴图。按住 Option 拖动可导出 PNG，双击可关闭当前贴图，右键可标注或裁剪。";
 "PinnedStackRestore" = "展开贴图";
 "AnnotationEdit" = "标注…";

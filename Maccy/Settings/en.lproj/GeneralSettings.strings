@@ -1,5 +1,15 @@
 "ScreenshotLongFinishScrolling" = "Finish scrolling and edit";
 "ScreenshotLongAutoScroll" = "Auto-scroll";
+"ScreenshotLongSpeed" = "Speed";
+"ScreenshotLongSpeedSlow" = "Slow";
+"ScreenshotLongSpeedStandard" = "Standard";
+"ScreenshotLongSpeedFast" = "Fast";
+"ScreenshotLongStatusReady" = "Ready";
+"ScreenshotLongStatusCapturing" = "Capturing";
+"ScreenshotLongStatusAttention" = "Check below";
+"PinnedFitToScreen" = "Fit to Screen";
+"PinnedActualSize" = "Original Size (100%)";
+"PinnedDragToPan" = "Drag to explore";
 "ScreenshotLongUp" = "Up";
 "ScreenshotLongDown" = "Down";
 "ScreenshotLongEdit" = "Edit";
@@ -89,7 +99,7 @@
 "PinScreenshot" = "Capture and pin:";
 "PinClipboardImage" = "Pin clipboard image:";
 "ScreenshotHelp" = "Press Esc to cancel capture. Drag a pin to move it, Option-drag to export it, and double-click to close it. Scroll to change opacity, Option-scroll or pinch to zoom, or scroll a thumbnail stack to browse its pins. Right-click to annotate, crop, or enable click-through. Run only one copy of Maccy to avoid shortcut conflicts.";
-"ScreenshotZoomHelp" = "Drag to move, Option-drag to export a PNG, double-click to close. Right-click to annotate or crop. Scroll or pinch to zoom, Option-scroll to change opacity.";
+"ScreenshotZoomHelp" = "Scroll or pinch to zoom; Option-scroll changes opacity. When enlarged, drag to explore and Command-drag to move the window. Right-click to fit the image, view original size or edit. Option-drag exports a PNG; double-click closes.";
 "PinnedStackHelp" = "Drag to move the stack, scroll to browse pins. Option-drag to export a PNG, double-click to close the current pin. Right-click to annotate or crop.";
 "PinnedStackRestore" = "Restore Pinned Image";
 "AnnotationEdit" = "Annotate…";

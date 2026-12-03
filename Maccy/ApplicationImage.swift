@@ -18,6 +18,10 @@ class ApplicationImage {
     self.image = image
   }
 
+  isolated deinit {
+    eventSource?.cancel()
+  }
+
   var nsImage: NSImage {
     guard let bundleIdentifier else {
       return Self.fallbackImage
@@ -46,18 +50,20 @@ class ApplicationImage {
         let errorCode = errno
         print("Error code: \(errorCode)")
         print("Error message: \(String(cString: strerror(errorCode)))")
-      } else if descriptor > 0 {
+      } else if descriptor >= 0 {
         let source = DispatchSource.makeFileSystemObjectSource(
           fileDescriptor: descriptor,
           eventMask: [.write, .delete],
           queue: .main
         )
         eventSource = source
-        source.setEventHandler {
+        source.setEventHandler { [weak self] in
+          guard let self, let source = self.eventSource else { return }
           let event = source.data
           if event.contains(.delete) {
             // File was deleted.
             source.cancel()
+            self.eventSource = nil
             self.image = nil
             self.lastChecked = nil
           } else if event.contains(.write) {

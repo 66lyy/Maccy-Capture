@@ -72,12 +72,15 @@ class Clipboard {
   func start() {
     guard timer == nil else { return }
     timer = Timer.scheduledTimer(
-      timeInterval: Defaults[.clipboardCheckInterval],
-      target: self,
-      selector: #selector(checkForChangesInPasteboard),
-      userInfo: nil,
+      withTimeInterval: Defaults[.clipboardCheckInterval],
       repeats: true
-    )
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkForChangesInPasteboard() }
+    }
+  }
+
+  isolated deinit {
+    timer?.invalidate()
   }
 
   func stop() {

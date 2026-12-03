@@ -81,7 +81,10 @@ class SlideoutController {
   var contentWidth: CGFloat {
     get { return _contentWidth }
     set {
-      _contentWidth = max(minimumContentWidth, newValue).rounded()
+      guard newValue.isFinite else { return }
+      let width = max(minimumContentWidth, newValue).rounded()
+      guard width != _contentWidth else { return }
+      _contentWidth = width
       onContentResize(_contentWidth)
     }
   }
@@ -89,7 +92,10 @@ class SlideoutController {
   var slideoutWidth: CGFloat {
     get { return _slideoutWidth }
     set {
-      _slideoutWidth = max(minimumSlideoutWidth, newValue).rounded()
+      guard newValue.isFinite else { return }
+      let width = max(minimumSlideoutWidth, newValue).rounded()
+      guard width != _slideoutWidth else { return }
+      _slideoutWidth = width
       onSlideoutResize(_slideoutWidth)
     }
   }
@@ -112,6 +118,10 @@ class SlideoutController {
   init(onContentResize: @escaping (CGFloat) -> Void, onSlideoutResize: @escaping (CGFloat) -> Void) {
     self.onContentResize = onContentResize
     self.onSlideoutResize = onSlideoutResize
+  }
+
+  isolated deinit {
+    autoOpenTask?.cancel()
   }
 
   private func togglePreviewStateWithAnimation(windowFrame: NSRect) {
@@ -228,13 +238,13 @@ class SlideoutController {
     guard !autoOpenSuppressed else { return }
     guard !state.isOpen else { return }
 
-    autoOpenTask = Task { @MainActor in
+    autoOpenTask = Task { @MainActor [weak self] in
       try? await Task.sleep(for: .milliseconds(Defaults[.previewDelay]))
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, let self else { return }
       guard Defaults[.openPreviewAutomatically] else { return }
 
-      if !state.isOpen {
-        togglePreview(trigger: .autoOpen)
+      if !self.state.isOpen {
+        self.togglePreview(trigger: .autoOpen)
       }
     }
   }

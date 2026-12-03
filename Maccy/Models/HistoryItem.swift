@@ -86,8 +86,6 @@ class HistoryItem {
   @Relationship(deleteRule: .cascade, inverse: \HistoryItemContent.item)
   var contents: [HistoryItemContent] = []
 
-  @Transient private var cachedDecodedImage: NSImage?
-
   init(contents: [HistoryItemContent] = []) {
     self.firstCopiedAt = firstCopiedAt
     self.lastCopiedAt = lastCopiedAt
@@ -174,15 +172,11 @@ class HistoryItem {
   }
 
   var image: NSImage? {
-    if let img = cachedDecodedImage {
-      return img
-    }
     guard let data = imageData else {
       return nil
     }
 
-    cachedDecodedImage = NSImage(data: data)
-    return cachedDecodedImage
+    return NSImage(data: data)
   }
 
   var rtfData: Data? { contentData([.rtf]) }
@@ -192,11 +186,6 @@ class HistoryItem {
     }
 
     return NSAttributedString(rtf: data, documentAttributes: nil)
-  }
-
-  func clearDecodedImageCache() {
-    cachedDecodedImage?.recache()
-    cachedDecodedImage = nil
   }
 
   var text: String? {
@@ -302,6 +291,7 @@ nonisolated enum ClipboardHTML {
 @MainActor
 final class HistoryOCRCoordinator {
   typealias Recognizer = @Sendable (Data?, URL?) throws -> String?
+  typealias CancellableRecognizer = @Sendable (Data?, URL?, TextRecognition.Cancellation) throws -> String?
 
   struct Input: Sendable {
     let data: Data?
@@ -319,6 +309,7 @@ final class HistoryOCRCoordinator {
     let id = UUID()
     let key: String
     let input: Input
+    let cancellation = TextRecognition.Cancellation()
   }
 
   @MainActor
@@ -335,7 +326,7 @@ final class HistoryOCRCoordinator {
   }
 
   private let maximumPending: Int
-  private let recognize: Recognizer
+  private let recognize: CancellableRecognizer
   private var active: Job?
   private var pending: [Job] = []
   private var targets: [ObjectIdentifier: Target] = [:]
@@ -343,10 +334,21 @@ final class HistoryOCRCoordinator {
   var pendingCount: Int { pending.count }
   var isRunning: Bool { active != nil }
 
-  init(maximumPending: Int = 3, recognize: @escaping Recognizer = TextRecognition.performClipboardRecognition) {
+  init(maximumPending: Int = 3, cancellableRecognize: @escaping CancellableRecognizer = {
+    try TextRecognition.performClipboardRecognition(imageData: $0, fileURL: $1, cancellation: $2)
+  }) {
     precondition(maximumPending > 0)
     self.maximumPending = maximumPending
-    self.recognize = recognize
+    self.recognize = cancellableRecognize
+  }
+
+  convenience init(maximumPending: Int = 3, recognize: @escaping Recognizer) {
+    self.init(maximumPending: maximumPending, cancellableRecognize: { data, url, cancellation in
+      try cancellation.checkCancellation()
+      let text = try recognize(data, url)
+      try cancellation.checkCancellation()
+      return text
+    })
   }
 
   func enqueue(_ item: HistoryItem, in history: History) {
@@ -356,7 +358,9 @@ final class HistoryOCRCoordinator {
     }
     let key = input.key
     let job: Job
-    if let existing = ([active].compactMap { $0 } + pending).first(where: { $0.key == key }) {
+    if let existing = ([active].compactMap { $0 } + pending).first(where: {
+      $0.key == key && !$0.cancellation.isCancelled
+    }) {
       job = existing
     } else {
       job = Job(key: key, input: input)
@@ -386,12 +390,14 @@ final class HistoryOCRCoordinator {
   func cancelAll() {
     targets.removeAll()
     pending.removeAll()
+    active?.cancellation.cancel()
   }
 
   private func prunePending() {
     targets = targets.filter { $0.value.item != nil && $0.value.history != nil }
     let generations = Set(targets.values.map(\.generation))
     pending.removeAll { !generations.contains($0.id) }
+    if let active, !generations.contains(active.id) { active.cancellation.cancel() }
   }
 
   private func startNext() {
@@ -401,8 +407,9 @@ final class HistoryOCRCoordinator {
     let input = job.input
     let generation = job.id
     let recognize = recognize
+    let cancellation = job.cancellation
     TextRecognition.clipboardQueue.async { [weak self] in
-      let result = Result { try recognize(input.data, input.fileURL) }
+      let result = Result { try autoreleasepool { try recognize(input.data, input.fileURL, cancellation) } }
       Task { @MainActor [weak self] in
         self?.finish(generation, result: result)
       }

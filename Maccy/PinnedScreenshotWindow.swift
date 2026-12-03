@@ -19,6 +19,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
       if isClickThrough { thumbnailStack?.detach(self) }
       ignoresMouseEvents = isClickThrough
       controls.isHidden = isClickThrough
+      zoomLabel.isHidden = isClickThrough || imageView.zoomedImageRect == nil
       clickThroughSign.isHidden = !isClickThrough
       clickThroughItem.state = isClickThrough ? .on : .off
       if isClickThrough {
@@ -36,11 +37,12 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
   private let controls: GlassControlStrip
   private let thumbnailControls: GlassControlStrip
   private let pageLabel = PinnedScreenshotPageLabel(labelWithString: "")
+  private let zoomLabel = PinnedScreenshotPageLabel(labelWithString: "")
   private let clickThroughSign = PinnedClickThroughSignView()
   private var clickThroughControls: [PinnedClickThroughControlPanel] = []
   private let clickThroughItem = NSMenuItem()
   private let initialVisibleFrame: NSRect
-  private var expandedPresentation: (frame: NSRect, opacity: CGFloat)?
+  private var expandedPresentation: (frame: NSRect, opacity: CGFloat, imageRect: NSRect?)?
   var editingFrame: NSRect { expandedPresentation?.frame ?? frame }
   private var imageScale: CGFloat
   private var isApplyingZoom = false
@@ -117,6 +119,13 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     pageLabel.alignment = .center
     pageLabel.isHidden = true
     container.addSubview(pageLabel)
+    zoomLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    zoomLabel.textColor = .white
+    zoomLabel.drawsBackground = true
+    zoomLabel.backgroundColor = .black.withAlphaComponent(0.7)
+    zoomLabel.alignment = .center
+    zoomLabel.isHidden = true
+    container.addSubview(zoomLabel)
 
     clickThroughSign.frame = container.bounds
     clickThroughSign.autoresizingMask = [.width, .height]
@@ -131,6 +140,12 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     let annotateItem = NSMenuItem(title: Self.localized("AnnotationEdit"), action: #selector(annotateImage), keyEquivalent: "")
     annotateItem.target = self
     menu.addItem(annotateItem)
+    let fitItem = NSMenuItem(title: Self.localized("PinnedFitToScreen"), action: #selector(fitToScreen), keyEquivalent: "")
+    fitItem.target = self
+    menu.addItem(fitItem)
+    let actualItem = NSMenuItem(title: Self.localized("PinnedActualSize"), action: #selector(showActualSize), keyEquivalent: "")
+    actualItem.target = self
+    menu.addItem(actualItem)
     clickThroughItem.title = Self.localized("PinnedClickThrough")
     clickThroughItem.action = #selector(toggleClickThrough)
     clickThroughItem.target = self
@@ -167,7 +182,9 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
   }
 
   func showThumbnail(in thumbnailFrame: NSRect, page: Int, total: Int) {
-    if expandedPresentation == nil { expandedPresentation = (frame, alphaValue) }
+    if expandedPresentation == nil { expandedPresentation = (frame, alphaValue, imageView.zoomedImageRect) }
+    imageView.zoomedImageRect = nil
+    zoomLabel.isHidden = true
     backgroundColor = .windowBackgroundColor
     alphaValue = 1
     contentMinSize = .zero
@@ -188,7 +205,19 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     self.expandedPresentation = nil
     backgroundColor = .clear
     alphaValue = expandedPresentation.opacity
-    setExpandedFrame(Self.reachableFrame(expandedPresentation.frame, in: NSScreen.screens.map(\.visibleFrame)))
+    let restoredFrame = Self.reachableFrame(expandedPresentation.frame, in: NSScreen.screens.map(\.visibleFrame))
+    if let imageRect = expandedPresentation.imageRect {
+      isApplyingZoom = true
+      contentAspectRatio = restoredFrame.size
+      contentMinSize = NSSize(width: min(80, restoredFrame.width), height: min(80, restoredFrame.height))
+      setFrame(restoredFrame, display: true)
+      imageScale = imageRect.width / image.size.width
+      imageView.zoomedImageRect = Self.constrainedImageRect(imageRect, viewport: imageView.bounds.size)
+      isApplyingZoom = false
+      updateZoomLabel()
+    } else {
+      setExpandedFrame(restoredFrame)
+    }
     thumbnailControls.isHidden = true
     pageLabel.isHidden = true
     imageView.toolTip = Self.localized("ScreenshotZoomHelp")
@@ -295,13 +324,15 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     image = replacement
     imageView.image = replacement
     if let expandedPresentation {
-      self.expandedPresentation = (newFrame, expandedPresentation.opacity)
+      self.expandedPresentation = (newFrame, expandedPresentation.opacity, nil)
     } else {
       setExpandedFrame(newFrame)
     }
   }
 
   private func setExpandedFrame(_ frame: NSRect) {
+    imageView.zoomedImageRect = nil
+    zoomLabel.isHidden = true
     contentAspectRatio = image.size
     contentMinSize = Self.minimumSize(for: image.size, in: frame)
     setFrame(frame, display: true)
@@ -313,7 +344,8 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     let reachable = Self.reachableFrame(frame, in: visibleFrames)
     if let expandedPresentation {
       self.expandedPresentation = (
-        Self.reachableFrame(expandedPresentation.frame, in: visibleFrames), expandedPresentation.opacity
+        Self.reachableFrame(expandedPresentation.frame, in: visibleFrames), expandedPresentation.opacity,
+        expandedPresentation.imageRect
       )
       if reachable != frame { setFrame(reachable, display: true) }
     } else if reachable != frame {
@@ -329,6 +361,11 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
   func windowDidResize(_ notification: Notification) {
     positionClickThroughControls()
     guard !isApplyingZoom else { return }
+    if let imageRect = imageView.zoomedImageRect {
+      imageView.zoomedImageRect = Self.constrainedImageRect(imageRect, viewport: imageView.bounds.size)
+      updateZoomLabel()
+      return
+    }
     imageScale = min(frame.width / image.size.width, frame.height / image.size.height)
   }
 
@@ -405,22 +442,25 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
           visibleFrame.width > 0, visibleFrame.height > 0,
           anchor.x.isFinite, anchor.y.isFinite else { return frame }
     let currentScale = min(frame.width / imageSize.width, frame.height / imageSize.height)
-    let maximumScale = min(5, visibleFrame.width / imageSize.width, visibleFrame.height / imageSize.height)
-    let minimumScale = min(1, 40 / min(imageSize.width, imageSize.height), maximumScale * 0.7)
+    let maximumScale: CGFloat = 5
+    let fitScale = min(visibleFrame.width / imageSize.width, visibleFrame.height / imageSize.height)
+    let minimumScale = min(1, 40 / min(imageSize.width, imageSize.height), fitScale * 0.7)
     let scale = max(minimumScale, min(maximumScale, currentScale * factor))
     let size = NSSize(width: imageSize.width * scale, height: imageSize.height * scale)
     let fractionX = max(0, min(1, (anchor.x - frame.minX) / frame.width))
     let fractionY = max(0, min(1, (anchor.y - frame.minY) / frame.height))
     return NSRect(
-      x: max(visibleFrame.minX, min(anchor.x - fractionX * size.width, visibleFrame.maxX - size.width)),
-      y: max(visibleFrame.minY, min(anchor.y - fractionY * size.height, visibleFrame.maxY - size.height)),
+      x: max(min(visibleFrame.minX, visibleFrame.maxX - size.width),
+        min(anchor.x - fractionX * size.width, max(visibleFrame.minX, visibleFrame.maxX - size.width))),
+      y: max(min(visibleFrame.minY, visibleFrame.maxY - size.height),
+        min(anchor.y - fractionY * size.height, max(visibleFrame.minY, visibleFrame.maxY - size.height))),
       width: size.width,
       height: size.height
     )
   }
 
   private func zoom(by factor: CGFloat, with event: NSEvent) {
-    let imageFrame = NSRect(
+    let imageFrame = imageView.zoomedImageRect.map { convertToScreen(imageView.convert($0, to: nil)) } ?? NSRect(
       x: frame.midX - image.size.width * imageScale / 2,
       y: frame.midY - image.size.height * imageScale / 2,
       width: image.size.width * imageScale,
@@ -431,10 +471,67 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
       visibleFrame: screen?.visibleFrame ?? initialVisibleFrame,
       anchor: convertPoint(toScreen: event.locationInWindow)
     )
-    imageScale = targetFrame.width / image.size.width
+    displayImageFrame(targetFrame)
+  }
+
+  private func displayImageFrame(_ targetFrame: NSRect) {
+    guard targetFrame.width.isFinite, targetFrame.height.isFinite,
+          targetFrame.minX.isFinite, targetFrame.minY.isFinite else { return }
+    let visibleFrame = screen?.visibleFrame ?? initialVisibleFrame
+    let viewport = targetFrame.intersection(visibleFrame)
+    guard !viewport.isEmpty else { return }
     isApplyingZoom = true
-    setFrame(targetFrame, display: true)
+    contentAspectRatio = viewport.size
+    contentMinSize = NSSize(width: min(80, viewport.width), height: min(80, viewport.height))
+    setFrame(viewport, display: true)
+    imageScale = targetFrame.width / image.size.width
+    let cropped = targetFrame.width > frame.width + 0.5 || targetFrame.height > frame.height + 0.5
+    imageView.zoomedImageRect = cropped ? NSRect(
+      x: targetFrame.minX - frame.minX, y: targetFrame.minY - frame.minY,
+      width: targetFrame.width, height: targetFrame.height) : nil
+    if !cropped {
+      contentAspectRatio = image.size
+      contentMinSize = Self.minimumSize(for: image.size, in: frame)
+    }
     isApplyingZoom = false
+    updateZoomLabel()
+  }
+
+  nonisolated static func constrainedImageRect(_ rectangle: NSRect, viewport: NSSize) -> NSRect {
+    NSRect(x: rectangle.width > viewport.width ? min(0, max(viewport.width - rectangle.width, rectangle.minX))
+      : (viewport.width - rectangle.width) / 2,
+      y: rectangle.height > viewport.height ? min(0, max(viewport.height - rectangle.height, rectangle.minY))
+      : (viewport.height - rectangle.height) / 2,
+      width: rectangle.width, height: rectangle.height)
+  }
+
+  func panImage(by delta: NSSize) {
+    guard let imageRect = imageView.zoomedImageRect, delta.width.isFinite, delta.height.isFinite else { return }
+    imageView.zoomedImageRect = Self.constrainedImageRect(
+      imageRect.offsetBy(dx: delta.width, dy: delta.height), viewport: imageView.bounds.size)
+  }
+
+  private func updateZoomLabel() {
+    zoomLabel.isHidden = imageView.zoomedImageRect == nil || isClickThrough || thumbnailStack != nil
+    zoomLabel.stringValue = "\(Int((imageScale * 100).rounded()))% · \(Self.localized("PinnedDragToPan"))"
+    zoomLabel.sizeToFit()
+    zoomLabel.frame = NSRect(x: 6, y: 6, width: min(max(0, frame.width - 12), zoomLabel.frame.width + 12), height: 22)
+  }
+
+  @objc func fitToScreen() {
+    guard thumbnailStack == nil else { return }
+    let visibleFrame = screen?.visibleFrame ?? initialVisibleFrame
+    setExpandedFrame(Self.initialFrame(imageSize: image.size, visibleFrame: visibleFrame,
+      anchor: NSPoint(x: frame.midX, y: frame.midY)))
+  }
+
+  @objc func showActualSize() {
+    guard thumbnailStack == nil else { return }
+    let visibleFrame = screen?.visibleFrame ?? initialVisibleFrame
+    displayImageFrame(Self.zoomedFrame(imageSize: image.size,
+      frame: NSRect(x: frame.midX - image.size.width / 2, y: frame.maxY - image.size.height,
+        width: image.size.width, height: image.size.height), factor: 1, visibleFrame: visibleFrame,
+      anchor: NSPoint(x: frame.midX, y: frame.maxY)))
   }
 
   @objc private func closeImage() {
@@ -667,6 +764,8 @@ struct PinnedScreenshotDragGesture {
 }
 
 final class PinnedScreenshotImageView: NSImageView, NSDraggingSource {
+  var zoomedImageRect: NSRect? { didSet { needsDisplay = true } }
+  private var panLocation: NSPoint?
   private var exportGesture: PinnedScreenshotDragGesture?
   private var lastDragEvent: NSEvent?
   private(set) var exportTask: Task<Void, Never>?
@@ -675,6 +774,20 @@ final class PinnedScreenshotImageView: NSImageView, NSDraggingSource {
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override var mouseDownCanMoveWindow: Bool { false }
+  override var isFlipped: Bool { false }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let imageRect = zoomedImageRect, let image else { super.draw(dirtyRect); return }
+    let visible = imageRect.intersection(bounds).intersection(dirtyRect)
+    guard !visible.isEmpty, imageRect.width > 0, imageRect.height > 0 else { return }
+    let scaleX = image.size.width / imageRect.width
+    let scaleY = image.size.height / imageRect.height
+    image.draw(in: visible, from: NSRect(
+      x: (visible.minX - imageRect.minX) * scaleX, y: (visible.minY - imageRect.minY) * scaleY,
+      width: visible.width * scaleX, height: visible.height * scaleY),
+      operation: .copy, fraction: 1, respectFlipped: true,
+      hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+  }
 
   override func scrollWheel(with event: NSEvent) {
     window?.scrollWheel(with: event)
@@ -694,11 +807,21 @@ final class PinnedScreenshotImageView: NSImageView, NSDraggingSource {
     case .close:
       window.close()
     case .move:
-      window.performDrag(with: event)
+      if zoomedImageRect != nil && !event.modifierFlags.contains(.command) {
+        panLocation = event.locationInWindow
+      } else {
+        window.performDrag(with: event)
+      }
     }
   }
 
   override func mouseDragged(with event: NSEvent) {
+    if let previous = panLocation, let window = window as? PinnedScreenshotWindow {
+      let location = event.locationInWindow
+      window.panImage(by: NSSize(width: location.x - previous.x, height: location.y - previous.y))
+      panLocation = location
+      return
+    }
     guard let exportGesture, exportedFile == nil else { return }
     lastDragEvent = event
     guard exportTask == nil, exportGesture.crossedThreshold(with: event),
@@ -739,6 +862,7 @@ final class PinnedScreenshotImageView: NSImageView, NSDraggingSource {
   }
 
   func cancelPendingExport() {
+    panLocation = nil
     exportTask?.cancel()
     exportTask = nil
     exportGesture = nil

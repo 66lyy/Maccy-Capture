@@ -2,66 +2,14 @@ import SwiftUI
 import Defaults
 
 struct StorageSettingsPane: View {
-  @Observable
-  class ViewModel {
-    var saveFiles = false {
-      didSet {
-        Defaults.withoutPropagation {
-          if saveFiles {
-            Defaults[.enabledPasteboardTypes].formUnion(StorageType.files.types)
-          } else {
-            Defaults[.enabledPasteboardTypes].subtract(StorageType.files.types)
-          }
-        }
-      }
-    }
-
-    var saveImages = false {
-      didSet {
-        Defaults.withoutPropagation {
-          if saveImages {
-            Defaults[.enabledPasteboardTypes].formUnion(StorageType.images.types)
-          } else {
-            Defaults[.enabledPasteboardTypes].subtract(StorageType.images.types)
-          }
-        }
-      }
-    }
-
-    var saveText = false {
-      didSet {
-        Defaults.withoutPropagation {
-          if saveText {
-            Defaults[.enabledPasteboardTypes].formUnion(StorageType.text.types)
-          } else {
-            Defaults[.enabledPasteboardTypes].subtract(StorageType.text.types)
-          }
-        }
-      }
-    }
-
-    private var observer: Defaults.Observation?
-
-    init() {
-      observer = Defaults.observe(.enabledPasteboardTypes) { change in
-        self.saveFiles = change.newValue.isSuperset(of: StorageType.files.types)
-        self.saveImages = change.newValue.isSuperset(of: StorageType.images.types)
-        self.saveText = change.newValue.isSuperset(of: StorageType.text.types)
-      }
-    }
-
-    isolated deinit {
-      observer?.invalidate()
-    }
-  }
-
   @Default(.size) private var size
   @Default(.sortBy) private var sortBy
+  @Default(.enabledPasteboardTypes) private var enabledTypes
+  @Default(.historyImageCacheLimit) private var historyImageCacheLimit
 
-  @State private var viewModel = ViewModel()
-  @State private var storageSize = Storage.shared.size
+  @State private var storageSize = ""
 
-  private let sizeFormatter: NumberFormatter = {
+  private static let sizeFormatter: NumberFormatter = {
     let formatter = NumberFormatter()
     formatter.minimum = 1
     formatter.maximum = 999
@@ -71,11 +19,11 @@ struct StorageSettingsPane: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       PreferencesGroup(title: Text("Save", tableName: "StorageSettings"), symbol: "square.on.square") {
-        storageToggle("Files", $viewModel.saveFiles)
+        storageToggle("Files", types: StorageType.files.types)
         Divider()
-        storageToggle("Images", $viewModel.saveImages)
+        storageToggle("Images", types: StorageType.images.types)
         Divider()
-        storageToggle("Text", $viewModel.saveText)
+        storageToggle("Text", types: StorageType.text.types)
         Text("SaveDescription", tableName: "StorageSettings")
           .font(.subheadline)
           .foregroundStyle(.secondary)
@@ -90,7 +38,7 @@ struct StorageSettingsPane: View {
               .foregroundStyle(.secondary)
               .help(Text("CurrentSizeTooltip", tableName: "StorageSettings"))
               .onAppear { storageSize = Storage.shared.size }
-            TextField("", value: $size, formatter: sizeFormatter)
+            TextField("", value: $size, formatter: Self.sizeFormatter)
               .frame(width: 74)
               .help(Text("SizeTooltip", tableName: "StorageSettings"))
               .accessibilityLabel(Text("Size", tableName: "StorageSettings"))
@@ -113,12 +61,63 @@ struct StorageSettingsPane: View {
           .accessibilityLabel(Text("SortBy", tableName: "StorageSettings"))
         }
       }
+
+      memorySettings
     }
   }
 
-  private func storageToggle(_ key: LocalizedStringKey, _ binding: Binding<Bool>) -> some View {
+  private var memorySettings: some View {
+    PreferencesGroup(title: Text("MemorySection", tableName: "StorageSettings"), symbol: "memorychip") {
+      PreferencesRow(title: Text("ImageCacheLimit", tableName: "StorageSettings")) {
+        Picker("", selection: $historyImageCacheLimit) {
+          ForEach(HistoryImageCache.limitOptions, id: \.self) { limit in
+            if limit == 0 {
+              Text("ImageCacheDisabled", tableName: "StorageSettings").tag(limit)
+            } else {
+              Text(verbatim: "\(limit) MiB").tag(limit)
+            }
+          }
+        }
+        .labelsHidden()
+        .frame(width: 176, alignment: .trailing)
+        .accessibilityLabel(Text("ImageCacheLimit", tableName: "StorageSettings"))
+      }
+      Divider()
+      PreferencesRow(title: Text("ImageCacheUsage", tableName: "StorageSettings")) {
+        HStack(spacing: 12) {
+          Text(ByteCountFormatter.string(fromByteCount: Int64(HistoryImageCache.shared.totalCost), countStyle: .memory))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+          Button { HistoryImageCache.shared.removeAll() } label: {
+            Text("ClearImageCache", tableName: "StorageSettings")
+          }
+          .disabled(HistoryImageCache.shared.totalCost == 0)
+        }
+      }
+      Text("ImageCacheDescription", tableName: "StorageSettings")
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, 10)
+    }
+  }
+
+  static func typeBinding(
+    _ types: [NSPasteboard.PasteboardType], enabledTypes: Binding<Set<NSPasteboard.PasteboardType>>
+  ) -> Binding<Bool> {
+    Binding(
+      get: { enabledTypes.wrappedValue.isSuperset(of: types) },
+      set: { enabled in
+        var updated = enabledTypes.wrappedValue
+        if enabled { updated.formUnion(types) } else { updated.subtract(types) }
+        if updated != enabledTypes.wrappedValue { enabledTypes.wrappedValue = updated }
+      }
+    )
+  }
+
+  private func storageToggle(_ key: LocalizedStringKey, types: [NSPasteboard.PasteboardType]) -> some View {
     PreferencesRow(title: Text(key, tableName: "StorageSettings")) {
-      Toggle(isOn: binding) { Text(key, tableName: "StorageSettings") }
+      Toggle(isOn: Self.typeBinding(types, enabledTypes: $enabledTypes)) { Text(key, tableName: "StorageSettings") }
         .toggleStyle(.switch)
         .labelsHidden()
         .accessibilityLabel(Text(key, tableName: "StorageSettings"))

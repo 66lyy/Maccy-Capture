@@ -3,7 +3,10 @@ import SwiftUI
 
 @MainActor
 final class PreferencesWindowController: NSWindowController {
+  let navigation: PreferencesNavigation
+
   init(page: PreferencesView.Page = .general, onLayout: PreferencesView.LayoutObserver? = nil) {
+    navigation = PreferencesNavigation(page: page)
     let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 800)
     let availableWidth = visibleFrame.width - 24
     let availableHeight = visibleFrame.height - 24
@@ -35,7 +38,7 @@ final class PreferencesWindowController: NSWindowController {
       window.contentView = contentView
       window.backgroundColor = .windowBackgroundColor
     }
-    let hostingView = NSHostingView(rootView: PreferencesView(page: page, onLayout: onLayout))
+    let hostingView = NSHostingView(rootView: PreferencesView(navigation: navigation, onLayout: onLayout))
     hostingView.sizingOptions = []
     hostingView.frame = contentView.bounds
     hostingView.autoresizingMask = [.width, .height]
@@ -58,6 +61,25 @@ final class PreferencesWindowController: NSWindowController {
 
 private final class PreferencesWindow: NSWindow {
   override var canBecomeMain: Bool { false }
+}
+
+@Observable
+final class PreferencesNavigation {
+  private(set) var selection: PreferencesView.Page
+  private(set) var retainedPages: [PreferencesView.Page]
+
+  init(page: PreferencesView.Page = .general) {
+    selection = page
+    retainedPages = [page]
+  }
+
+  func select(_ page: PreferencesView.Page) {
+    guard selection != page else { return }
+    if !retainedPages.contains(page) {
+      retainedPages = [selection, page]
+    }
+    selection = page
+  }
 }
 
 struct PreferencesView: View {
@@ -96,10 +118,11 @@ struct PreferencesView: View {
   private let onLayout: LayoutObserver?
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.colorScheme) private var colorScheme
-  @State private var selection: Page
+  @State private var navigation: PreferencesNavigation
+  private var selection: Page { navigation.selection }
 
-  init(page: Page = .general, onLayout: LayoutObserver? = nil) {
-    _selection = State(initialValue: page)
+  init(navigation: PreferencesNavigation = PreferencesNavigation(), onLayout: LayoutObserver? = nil) {
+    _navigation = State(initialValue: navigation)
     self.onLayout = onLayout
   }
 
@@ -145,15 +168,25 @@ struct PreferencesView: View {
 
       Divider()
 
-      ScrollView {
-        settingsContent(for: page)
-          .reportPreferencesLayout("detail.\(page.id)", to: onLayout)
-          .frame(maxWidth: 720, alignment: .leading)
-          .frame(maxWidth: .infinity)
-          .padding(.horizontal, contentInset)
-          .padding(.vertical, 16)
+      ZStack(alignment: .topLeading) {
+        ForEach(navigation.retainedPages) { retainedPage in
+          ScrollView {
+            settingsContent(for: retainedPage)
+              .reportPreferencesLayout("detail.\(retainedPage.id)", to: onLayout, enabled: retainedPage == page)
+              .frame(maxWidth: 720, alignment: .leading)
+              .frame(maxWidth: .infinity)
+              .padding(.horizontal, contentInset)
+              .padding(.vertical, 16)
+          }
+          .frame(maxHeight: retainedPage == page ? .infinity : 0)
+          .opacity(retainedPage == page ? 1 : 0)
+          .clipped()
+          .allowsHitTesting(retainedPage == page)
+          .accessibilityHidden(retainedPage != page)
+          .disabled(retainedPage != page)
+          .environment(\.preferencesPageActive, retainedPage == page)
+        }
       }
-      .id(page)
     }
   }
 
@@ -189,7 +222,9 @@ struct PreferencesView: View {
   private func navigationButton(for page: Page) -> some View {
     let isSelected = page == selection
     return Button {
-      selection = page
+      guard selection != page else { return }
+      NSApp.keyWindow?.makeFirstResponder(nil)
+      navigation.select(page)
     } label: {
       HStack(spacing: 9) {
         Image(systemName: page.symbol)
@@ -226,15 +261,40 @@ struct PreferencesView: View {
 }
 
 extension View {
-  @ViewBuilder func reportPreferencesLayout(_ id: String, to observer: PreferencesView.LayoutObserver?) -> some View {
+  @ViewBuilder func reportPreferencesLayout(
+    _ id: String, to observer: PreferencesView.LayoutObserver?, enabled: Bool = true
+  ) -> some View {
     if let observer {
-      onGeometryChange(for: CGRect.self) { geometry in
-        geometry.frame(in: .named("preferences"))
-      } action: { frame in
-        observer(id, frame)
-      }
+      modifier(PreferencesLayoutReporter(id: id, observer: observer, enabled: enabled))
     } else {
       self
+    }
+  }
+}
+
+private struct PreferencesPageActiveKey: EnvironmentKey {
+  static let defaultValue = true
+}
+
+private extension EnvironmentValues {
+  var preferencesPageActive: Bool {
+    get { self[PreferencesPageActiveKey.self] }
+    set { self[PreferencesPageActiveKey.self] = newValue }
+  }
+}
+
+private struct PreferencesLayoutReporter: ViewModifier {
+  let id: String
+  let observer: PreferencesView.LayoutObserver
+  let enabled: Bool
+  @Environment(\.preferencesPageActive) private var pageActive
+
+  func body(content: Content) -> some View {
+    let isActive = enabled && pageActive
+    return content.onGeometryChange(for: CGRect.self) { geometry in
+      isActive ? geometry.frame(in: .named("preferences")) : .zero
+    } action: { frame in
+      if isActive { observer(id, frame) }
     }
   }
 }
@@ -319,7 +379,12 @@ struct PreferencesGroup<Content: View>: View {
       }
       .padding(.horizontal, 14)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .modifier(PreferencesGlassSurface(radius: 12))
+      .background(.primary.opacity(0.035), in: .rect(cornerRadius: 12))
+      .overlay {
+        RoundedRectangle(cornerRadius: 12)
+          .strokeBorder(.primary.opacity(0.07))
+          .allowsHitTesting(false)
+      }
     }
   }
 }

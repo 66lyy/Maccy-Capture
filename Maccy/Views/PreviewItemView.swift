@@ -118,10 +118,10 @@ struct PreviewItemView: View {
         }
       }
 
-      if item.hasImage, let image = item.item.image {
+      if item.hasImage, let pixelSize = item.imagePixelSize {
         HStack(spacing: 3) {
           Text("Dimensions", tableName: "PreviewItemView")
-          Text("\(Int(image.pixelSize.width))×\(Int(image.pixelSize.height))")
+          Text("\(Int(pixelSize.width))×\(Int(pixelSize.height))")
         }
       }
 
@@ -185,7 +185,10 @@ struct HistoryImagePreview: View {
     .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
     .clipShape(.rect(cornerRadius: 10))
     .padding(.bottom, 6)
-    .onDisappear { ocrTask?.cancel() }
+    .onDisappear {
+      ocrTask?.cancel()
+      item.cancelPreviewImage()
+    }
   }
 
   private var actions: some View {

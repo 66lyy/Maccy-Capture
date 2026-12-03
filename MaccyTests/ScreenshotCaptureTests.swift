@@ -1186,7 +1186,7 @@ struct ScreenshotCaptureTests {
       panel.updateHint(capped: false, warning: warning)
       panel.contentView?.layoutSubtreeIfNeeded()
       #expect(panel.frame.size == size)
-      #expect(panel.contentView?.layer?.borderWidth == (warning == .normal ? 0 : 2))
+      #expect(panel.contentView?.layer?.borderWidth == (warning == .normal ? 0 : 1))
     }
     panel.close()
   }
@@ -2740,11 +2740,51 @@ struct ScreenshotCaptureTests {
       frame = PinnedScreenshotWindow.zoomedFrame(
         imageSize: imageSize, frame: frame, factor: factor, visibleFrame: visibleFrame, anchor: anchor
       )
-      #expect(visibleFrame.insetBy(dx: -0.001, dy: -0.001).contains(frame))
+      let viewport = frame.intersection(visibleFrame)
+      #expect(!viewport.isEmpty && visibleFrame.insetBy(dx: -0.001, dy: -0.001).contains(viewport))
+      if frame.width > visibleFrame.width { #expect(abs(viewport.width - visibleFrame.width) < 0.001) }
+      if frame.height > visibleFrame.height { #expect(abs(viewport.height - visibleFrame.height) < 0.001) }
       #expect(frame.width > 0 && frame.height > 0)
       #expect(abs(frame.width / frame.height - imageSize.width / imageSize.height) < 0.001)
       #expect(frame.width <= imageSize.width * 5 + 0.001)
     }
+  }
+
+  @Test("Long pins reach original size without creating a screen-sized scale limit")
+  func longPinnedZoomAndPan() throws {
+    let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+    let imageSize = NSSize(width: 600, height: visibleFrame.height * 20)
+    let window = pinnedZoomWindow(size: imageSize)
+    defer { window.close() }
+    let imageView = try #require(window.contentView?.subviews.compactMap { $0 as? PinnedScreenshotImageView }.first)
+    window.showActualSize()
+    let original = try #require(imageView.zoomedImageRect)
+    #expect(original.size == imageSize)
+    #expect(visibleFrame.insetBy(dx: -1, dy: -1).contains(window.frame))
+    window.panImage(by: NSSize(width: 0, height: 100_000))
+    #expect(imageView.zoomedImageRect?.minY == 0)
+    window.panImage(by: NSSize(width: 0, height: -100_000))
+    let bottom = try #require(imageView.zoomedImageRect)
+    #expect(abs(bottom.maxY - imageView.bounds.height) < 1)
+    window.showThumbnail(in: NSRect(x: visibleFrame.minX, y: visibleFrame.minY, width: 176, height: 112),
+      page: 1, total: 2)
+    #expect(imageView.zoomedImageRect == nil)
+    window.restoreExpandedPresentation()
+    #expect(imageView.zoomedImageRect == bottom)
+    window.fitToScreen()
+    #expect(imageView.zoomedImageRect == nil)
+    #expect(visibleFrame.insetBy(dx: -1, dy: -1).contains(window.frame))
+  }
+
+  @Test("Zoomed image panning clamps both axes and centers smaller content")
+  func pinnedPanBounds() {
+    let viewport = NSSize(width: 800, height: 600)
+    let oversized = PinnedScreenshotWindow.constrainedImageRect(
+      NSRect(x: -100_000, y: 100_000, width: 1600, height: 12_000), viewport: viewport)
+    #expect(oversized == NSRect(x: -800, y: 0, width: 1600, height: 12_000))
+    let small = PinnedScreenshotWindow.constrainedImageRect(
+      NSRect(x: -100, y: 200, width: 400, height: 300), viewport: viewport)
+    #expect(small == NSRect(x: 200, y: 150, width: 400, height: 300))
   }
 
   @Test("Pinned zoom has minimum and maximum sizes")

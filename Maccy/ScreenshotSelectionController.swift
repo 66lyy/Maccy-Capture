@@ -24,21 +24,42 @@ enum AutoScrollPermission: Hashable {
 nonisolated struct ScrollingScreenshotAutoScroll {
   enum Direction { case up, down }
   enum Action: Equatable { case wait, step, stop, noMotion }
+  enum Speed: Int, CaseIterable {
+    case slow, standard, fast
+
+    var maximumStep: CGFloat {
+      switch self {
+      case .slow: 24
+      case .standard: 40
+      case .fast: 64
+      }
+    }
+
+    var interval: Duration {
+      switch self {
+      case .slow: .milliseconds(500)
+      case .standard: .milliseconds(350)
+      case .fast: .milliseconds(250)
+      }
+    }
+  }
 
   let direction: Direction
   let target: ScreenshotElementDetection.Window
+  let speed: Speed
   private var lastStep: ContinuousClock.Instant?
   private var lastMotion: ContinuousClock.Instant?
   private var hasMoved = false
   private var recoveryStarted: ContinuousClock.Instant?
 
-  init(_ direction: Direction, target: ScreenshotElementDetection.Window) {
+  init(_ direction: Direction, target: ScreenshotElementDetection.Window, speed: Speed = .slow) {
     self.direction = direction
     self.target = target
+    self.speed = speed
   }
 
   func delta(for height: CGFloat) -> Int32 {
-    let points = Int32(max(1, min(96, (height / 6).rounded(.down))))
+    let points = Int32(max(1, min(speed.maximumStep, (height / 12).rounded(.down))))
     return direction == .up ? points : -points
   }
 
@@ -64,7 +85,8 @@ nonisolated struct ScrollingScreenshotAutoScroll {
       guard let lastMotion else {
         return lastStep.duration(to: now) >= (hasMoved ? .seconds(1) : .seconds(3)) ? .noMotion : .wait
       }
-      guard lastMotion.duration(to: now) >= .milliseconds(100) else { return .wait }
+      guard lastMotion.duration(to: now) >= .milliseconds(180),
+            lastStep.duration(to: now) >= speed.interval else { return .wait }
     }
     lastStep = now
     lastMotion = nil
@@ -175,6 +197,25 @@ final class ScreenshotSelectionController {
     }
   }
 
+  private final class FrozenSelectionImages {
+    var displays: [CGImage?]
+    var snapshots: [CGWindowID: ScreenshotCaptureSession.WindowLayer]
+
+    init(displays: [CGImage?], snapshots: [CGWindowID: ScreenshotCaptureSession.WindowLayer]) {
+      self.displays = displays
+      self.snapshots = snapshots
+    }
+
+    func reset() {
+      displays.removeAll()
+      snapshots.removeAll()
+    }
+
+    func image(at index: Int) -> CGImage? {
+      index < displays.count ? displays[index] : nil
+    }
+  }
+
   private(set) var windows: [ScreenshotSelectionWindow] = []
   var isSelecting: Bool { continuation != nil }
 
@@ -182,6 +223,7 @@ final class ScreenshotSelectionController {
   private let pointerLocation: @MainActor () -> NSPoint
   private let presentWindow: @MainActor (ScreenshotSelectionWindow, Bool) -> Void
   private let captureRegion: @MainActor (Display, NSRect, Set<CGWindowID>) async throws -> NSImage
+  private let regionCaptureSession: ScreenshotCaptureSession.SelectionCapture
   private let freezeDisplays: @MainActor ([Display]) async -> [CGImage?]
   private let listWindows: @Sendable () -> [ScreenshotElementDetection.Window]
   private var isFreezing = false
@@ -207,9 +249,7 @@ final class ScreenshotSelectionController {
       window.orderFrontRegardless()
       if wantsKeyboard { window.makeKey() }
     },
-    captureRegion: @escaping @MainActor (Display, NSRect, Set<CGWindowID>) async throws -> NSImage = {
-      try await ScreenshotCaptureSession.captureSelection(on: $0, rectangle: $1, excluding: $2)
-    },
+    captureRegion: (@MainActor (Display, NSRect, Set<CGWindowID>) async throws -> NSImage)? = nil,
     freezeDisplays: @escaping @MainActor ([Display]) async -> [CGImage?] = {
       await ScreenshotCaptureSession.captureDisplays($0)
     },
@@ -249,7 +289,11 @@ final class ScreenshotSelectionController {
     self.displays = displays
     self.pointerLocation = pointerLocation
     self.presentWindow = presentWindow
-    self.captureRegion = captureRegion
+    let regionCaptureSession = ScreenshotCaptureSession.SelectionCapture()
+    self.regionCaptureSession = regionCaptureSession
+    self.captureRegion = captureRegion ?? {
+      try await regionCaptureSession.capture(on: $0, rectangle: $1, excluding: $2)
+    }
     self.freezeDisplays = freezeDisplays
     self.listWindows = listWindows
     self.makeScrollMonitor = makeScrollMonitor
@@ -261,32 +305,25 @@ final class ScreenshotSelectionController {
 
   func select(pinImmediately: Bool, timeout: Duration = .seconds(120)) async throws -> Selection? {
     guard !isSelecting, !isFreezing else { throw ScreenshotCaptureSession.Failure.alreadyCapturing }
+    regionCaptureSession.reset()
     try Task.checkCancellation()
     let availableDisplays = displays()
     guard !availableDisplays.isEmpty else { throw ScreenshotCaptureSession.Failure.captureFailed }
     isFreezing = true
-    let frozenWindows = await Task.detached(priority: .userInitiated) { [listWindows] in
-      listWindows()
-    }.value
-    let removeWindowShadow = Defaults[.screenshotRemoveWindowShadow]
-    async let frozenDisplays = freezeDisplays(availableDisplays)
-    async let popupSnapshots = ScreenshotCaptureSession.snapshotPopups(
-      frozenWindows, on: availableDisplays, removeShadow: removeWindowShadow
-    )
-    let (frozen, snapshots) = await (frozenDisplays, popupSnapshots)
+    let preparedWindows: [ScreenshotSelectionWindow]?
+    do {
+      preparedWindows = try await prepareSelectionWindows(on: availableDisplays, pinImmediately: pinImmediately)
+    } catch {
+      isFreezing = false
+      throw error
+    }
     isFreezing = false
-    try Task.checkCancellation()
-    guard Display.sameLayout(availableDisplays, displays()) else { return nil }
+    guard let preparedWindows else { return nil }
     return try await withTaskCancellationHandler {
       try Task.checkCancellation()
       return try await withCheckedThrowingContinuation { continuation in
         self.continuation = continuation
-        windows = availableDisplays.enumerated().map { index, display in
-          makeWindow(
-            display: display, frozen: index < frozen.count ? frozen[index] : nil, frozenWindows: frozenWindows,
-            snapshots: snapshots, pinImmediately: pinImmediately, removeWindowShadow: removeWindowShadow
-          )
-        }
+        windows = preparedWindows
         monitorEscape()
         screenObserver = NotificationCenter.default.addObserver(
           forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -317,6 +354,28 @@ final class ScreenshotSelectionController {
       }
     } onCancel: {
       Task { @MainActor [weak self] in self?.cancel() }
+    }
+  }
+
+  private func prepareSelectionWindows(on availableDisplays: [Display], pinImmediately: Bool) async throws
+    -> [ScreenshotSelectionWindow]? {
+    let frozenWindows = await Task.detached(priority: .userInitiated) { [listWindows] in
+      listWindows()
+    }.value
+    let removeWindowShadow = Defaults[.screenshotRemoveWindowShadow]
+    async let frozenDisplays = freezeDisplays(availableDisplays)
+    async let popupSnapshots = ScreenshotCaptureSession.snapshotPopups(
+      frozenWindows, on: availableDisplays, removeShadow: removeWindowShadow
+    )
+    let (frozen, snapshots) = await (frozenDisplays, popupSnapshots)
+    try Task.checkCancellation()
+    guard Display.sameLayout(availableDisplays, displays()) else { return nil }
+    let images = FrozenSelectionImages(displays: frozen, snapshots: snapshots)
+    return availableDisplays.enumerated().map { index, display in
+      makeWindow(
+        display: display, imageIndex: index, images: images, frozenWindows: frozenWindows,
+        pinImmediately: pinImmediately, removeWindowShadow: removeWindowShadow
+      )
     }
   }
 
@@ -395,7 +454,7 @@ final class ScreenshotSelectionController {
         stop(.clickUnavailable)
         return
       }
-      automatic = ScrollingScreenshotAutoScroll(direction, target: target)
+      automatic = ScrollingScreenshotAutoScroll(direction, target: target, speed: panel.scrollSpeed)
       panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
       guard positionScrollPointer(point) else { stop(.target); return }
       didStart()
@@ -421,12 +480,12 @@ final class ScreenshotSelectionController {
   }
 
   private func makeWindow(
-    display: Display, frozen: CGImage?, frozenWindows: [ScreenshotElementDetection.Window],
-    snapshots: [CGWindowID: ScreenshotCaptureSession.WindowLayer], pinImmediately: Bool, removeWindowShadow: Bool
+    display: Display, imageIndex: Int, images: FrozenSelectionImages,
+    frozenWindows: [ScreenshotElementDetection.Window], pinImmediately: Bool, removeWindowShadow: Bool
   ) -> ScreenshotSelectionWindow {
     let window = ScreenshotSelectionWindow(
       frame: display.frame, visibleFrame: display.visibleFrame ?? display.frame,
-      scale: display.scale, pinImmediately: pinImmediately, frozen: frozen, pixelSize: display.pixelSize
+      scale: display.scale, pinImmediately: pinImmediately, frozen: images.image(at: imageIndex), pixelSize: display.pixelSize
     )
     window.onCancel = { [weak self, weak window] in self?.finish(nil, closingWindow: window) }
     window.selectionView.movePointer = { point in
@@ -480,7 +539,7 @@ final class ScreenshotSelectionController {
         captureRect: captureRect,
         anchor: NSPoint(x: screenRect.midX, y: screenRect.midY),
         pinToScreen: pinToScreen, renderedData: data,
-        image: data == nil ? frozen.flatMap { Self.crop($0, to: captureRect, display: display) } : nil
+        image: data == nil ? images.image(at: imageIndex).flatMap { Self.crop($0, to: captureRect, display: display) } : nil
       )
     }
     var renderedWindowFrame: NSRect?
@@ -488,7 +547,7 @@ final class ScreenshotSelectionController {
       let ids = Set(targets.map(\.id))
       let native = frozenWindows.filter { ids.contains($0.id) }
       let result = try await ScreenshotCaptureSession.captureWindows(
-        native, on: display, snapshots: snapshots, removeShadow: removeWindowShadow,
+        native, on: display, snapshots: images.snapshots, removeShadow: removeWindowShadow,
         addBackdrop: Defaults[.screenshotWindowBackdrop]
       )
       return (result.image, Self.screenRectangle(result.frame, display: display))
@@ -520,10 +579,15 @@ final class ScreenshotSelectionController {
       }
       timeoutTask?.cancel()
       timeoutTask = nil
+      images.reset()
       for overlay in windows {
         overlay.ignoresMouseEvents = true
         overlay.selectionView.setFrozenImage(nil)
         overlay.selectionView.isScrolling = true
+        overlay.selectionView.onCapture = nil
+        overlay.loadSelectionImage = nil
+        overlay.onOutput = nil
+        overlay.onLongScreenshot = nil
         overlay.annotationToolbar.isHidden = true
       }
       let screenRect = rectangle.offsetBy(dx: display.frame.minX, dy: display.frame.minY)
@@ -559,7 +623,7 @@ final class ScreenshotSelectionController {
           }
           guard !Task.isCancelled, let self, isSelecting, let panel else { return }
           let frame = ScrollingScreenshotPanel.placement(beside: screenRect,
-            bounds: display.visibleFrame ?? display.frame, size: NSSize(width: 330, height: 410))
+            bounds: display.visibleFrame ?? display.frame, size: NSSize(width: 360, height: 440))
           panel.showEditor(preview, width: update.width, height: update.height, frame: frame)
         }
       }
@@ -577,7 +641,8 @@ final class ScreenshotSelectionController {
             cancel()
             return
           }
-          var result = selection(rectangle, pinToScreen: pin, data: output.data)
+          var result = Selection(captureRect: captureRect, anchor: NSPoint(x: screenRect.midX, y: screenRect.midY),
+                                 pinToScreen: pin, renderedData: output.data)
           result.image = output.image
           result.previewImage = output.preview
           let pixels = display.pixelBounds(for: captureRect)
@@ -626,7 +691,7 @@ final class ScreenshotSelectionController {
             if update.capReached { return }
             let active = scrollingLastActivity.map { $0.duration(to: .now) < .milliseconds(200) } ?? false
             let delay = cadence.delay(after: update.appendResult, elapsed: started.duration(to: .now),
-              scrollIsActive: active || panel.isAutoScrolling)
+              scrollIsActive: active, automaticScroll: panel.isAutoScrolling)
             let earliestNextCapture = ContinuousClock.now + ScrollingScreenshotCadence.minimumDelay
             let sleeper = Task { try await Task.sleep(for: delay) }
             scrollingDelayTask = sleeper
@@ -654,7 +719,7 @@ final class ScreenshotSelectionController {
       let captureRect = Self.captureRectangle(rectangle, display: display)
       let globalFrame = Self.screenRectangle(captureRect, display: display)
       let localFrame = globalFrame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-      if let frozen {
+      if let frozen = images.image(at: imageIndex) {
         guard let image = Self.crop(frozen, to: captureRect, display: display) else {
           throw ScreenshotCaptureSession.Failure.captureFailed
         }
@@ -690,6 +755,7 @@ final class ScreenshotSelectionController {
 
   private func finish(_ selection: Selection?, closingWindow: ScreenshotSelectionWindow? = nil, failure: Error? = nil) {
     guard let continuation else { return }
+    regionCaptureSession.reset()
     self.continuation = nil
     windowCaptureTask?.cancel()
     windowCaptureTask = nil

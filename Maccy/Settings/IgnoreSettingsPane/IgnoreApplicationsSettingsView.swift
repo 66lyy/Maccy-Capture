@@ -1,24 +1,51 @@
 import SwiftUI
 import Defaults
 
+@Observable
+final class IgnoredApplicationDetailsCache {
+  struct Details {
+    let name: String
+    let icon: NSImage
+  }
+
+  private(set) var values: [String: Details] = [:]
+  private var resolved: Set<String> = []
+
+  func synchronize(
+    _ identifiers: [String],
+    resolve: (String) -> Details? = { identifier in
+      guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else { return nil }
+      return Details(name: NSWorkspace.shared.applicationName(url: url), icon: NSWorkspace.shared.icon(forFile: url.path))
+    }
+  ) {
+    let retained = Set(identifiers)
+    values = values.filter { retained.contains($0.key) }
+    resolved.formIntersection(retained)
+    for identifier in identifiers where resolved.insert(identifier).inserted {
+      values[identifier] = resolve(identifier)
+    }
+  }
+}
+
 struct IgnoreApplicationsSettingsView: View {
   @Default(.ignoredApps) private var ignoredApps
 
   @State private var isAdding = false
   @State private var selection = ""
+  @State private var details = IgnoredApplicationDetailsCache()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       List(selection: $selection) {
         ForEach($ignoredApps) { $app in
-          if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
+          if let application = details.values[app] {
             Label(
               title: {
-                Text(NSWorkspace.shared.applicationName(url: url))
+                Text(application.name)
                   .padding(.horizontal, 5)
               },
               icon: {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                Image(nsImage: application.icon)
               }
             ).frame(height: 32).padding(.horizontal, 5)
           } else {
@@ -84,6 +111,7 @@ struct IgnoreApplicationsSettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(.secondary)
     }
+    .task(id: ignoredApps) { details.synchronize(ignoredApps) }
   }
 
   private func remove(_ app: String?) {

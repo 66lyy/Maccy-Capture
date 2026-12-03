@@ -1,5 +1,6 @@
 import AppKit
 import Defaults
+import QuartzCore
 import Testing
 @testable import Maccy
 
@@ -11,16 +12,16 @@ struct ScreenshotSelectionTests {
     let target = ScreenshotElementDetection.Window(pid: 1, frame: .zero, id: 12)
     var scroll = ScrollingScreenshotAutoScroll(.up, target: target)
     let start = ContinuousClock.now
-    #expect(scroll.delta(for: 240) == 40)
-    #expect(ScrollingScreenshotAutoScroll(.down, target: target).delta(for: 1800) == -96)
+    #expect(scroll.delta(for: 240) == 20)
+    #expect(ScrollingScreenshotAutoScroll(.down, target: target).delta(for: 1800) == -24)
     #expect(scroll.advance(after: .unchanged, now: start) == .step)
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(200)) == .wait)
     #expect(scroll.advance(after: .upward, now: start + .milliseconds(250)) == .wait)
     #expect(scroll.advance(after: .appended, now: start + .milliseconds(300)) == .wait)
-    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(399)) == .wait)
-    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(400)) == .step)
-    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1399)) == .wait)
-    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1400)) == .noMotion)
+    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(499)) == .wait)
+    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(500)) == .step)
+    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1499)) == .wait)
+    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1500)) == .noMotion)
     var stationary = ScrollingScreenshotAutoScroll(.down, target: target)
     #expect(stationary.advance(after: .appended, now: start) == .step)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(1)) == .wait)
@@ -45,7 +46,21 @@ struct ScreenshotSelectionTests {
     #expect(recovered.advance(after: .unchanged, now: start) == .step)
     #expect(recovered.advance(after: .unmatched, isTracking: false, now: start + .milliseconds(100)) == .wait)
     #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(200)) == .wait)
-    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(300)) == .step)
+    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(300)) == .wait)
+    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(500)) == .step)
+  }
+
+  @Test("Scroll speed enforces a step interval even when frames settle immediately",
+        arguments: ScrollingScreenshotAutoScroll.Speed.allCases)
+  func automaticScrollSpeed(speed: ScrollingScreenshotAutoScroll.Speed) {
+    let target = ScreenshotElementDetection.Window(pid: 1, frame: .zero, id: 12)
+    var scroll = ScrollingScreenshotAutoScroll(.down, target: target, speed: speed)
+    let start = ContinuousClock.now
+    #expect(scroll.delta(for: 1800) == -Int32(speed.maximumStep))
+    #expect(scroll.advance(after: .unchanged, now: start) == .step)
+    #expect(scroll.advance(after: .appended, now: start + .milliseconds(10)) == .wait)
+    #expect(scroll.advance(after: .unchanged, now: start + speed.interval - .milliseconds(1)) == .wait)
+    #expect(scroll.advance(after: .unchanged, now: start + speed.interval) == .step)
   }
 
   @Test("Auto-scroll stop reasons are not overwritten by stale stitching warnings")
@@ -164,7 +179,7 @@ struct ScreenshotSelectionTests {
       }, postScroll: { window, point, delta in
         #expect(window == target)
         #expect(point == CGPoint(x: -750, y: 550))
-        #expect(delta == (up ? 10 : -10))
+        #expect(delta == (up ? 5 : -5))
         steps += 1
         offset += up ? -4 : 4
         return true
@@ -200,7 +215,7 @@ struct ScreenshotSelectionTests {
       for _ in 0..<200 where panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
       #expect(steps == 1)
       #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-      #expect(panel.contentView?.layer?.borderWidth == 2)
+      #expect(panel.contentView?.layer?.borderWidth == 1)
     } else {
       for _ in 0..<200 where steps < 2 { try await Task.sleep(for: .milliseconds(10)) }
       try #require(steps >= 2)
@@ -245,7 +260,7 @@ struct ScreenshotSelectionTests {
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
     panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-    #expect(panel.contentView?.layer?.borderWidth == 2)
+    #expect(panel.contentView?.layer?.borderWidth == 1)
     panel.updateHint(capped: false, warning: .lostTrack)
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
     panel.updateHint(capped: false, warning: .normal)
@@ -356,6 +371,103 @@ struct ScreenshotSelectionTests {
     }
     for _ in 0..<4 { _ = cadence.delay(after: .unchanged, elapsed: .zero) }
     #expect(cadence.delay(after: .unchanged, elapsed: .milliseconds(20)) == .milliseconds(130))
+  }
+
+  @Test("Automatic scrolling polls settled frames less often without slowing manual activity")
+  func automaticScrollingCaptureCadence() {
+    var cadence = ScrollingScreenshotCadence()
+    #expect(cadence.delay(after: .appended, elapsed: .milliseconds(10), automaticScroll: true) == .milliseconds(40))
+    #expect(cadence.delay(after: .unchanged, elapsed: .milliseconds(10), automaticScroll: true) == .milliseconds(40))
+    #expect(cadence.delay(after: .unchanged, elapsed: .milliseconds(10), automaticScroll: true) == .milliseconds(90))
+    #expect(cadence.delay(after: .appended, elapsed: .milliseconds(10), automaticScroll: true) == .milliseconds(40))
+    #expect(cadence.delay(after: .unchanged, elapsed: .milliseconds(10), scrollIsActive: true) == .milliseconds(17))
+    #expect(cadence.delay(after: .appended, elapsed: .milliseconds(200), automaticScroll: true) == .milliseconds(17))
+  }
+
+  @Test("Region capture reuses its prepared configuration and invalidates changed inputs, failures and closure")
+  func preparedRegionCaptureLifecycle() async throws {
+    let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let image = try #require(context.makeImage())
+    var preparations = 0
+    var captures = 0
+    var shouldFail = false
+    let session = ScreenshotCaptureSession.SelectionCapture { _ in
+      preparations += 1
+      return .init {
+        captures += 1
+        if shouldFail { throw ScreenshotCaptureSession.Failure.captureFailed }
+        return image
+      }
+    }
+    var display = Self.displays[0]
+    let rectangle = display.captureFrame.insetBy(dx: 20, dy: 20)
+    _ = try await session.capture(on: display, rectangle: rectangle, excluding: [1])
+    _ = try await session.capture(on: display, rectangle: rectangle, excluding: [1])
+    #expect(preparations == 1 && captures == 2)
+    _ = try await session.capture(on: display, rectangle: rectangle, excluding: [1, 2])
+    #expect(preparations == 2)
+    display.displayID &+= 1
+    _ = try await session.capture(on: display, rectangle: rectangle, excluding: [1, 2])
+    #expect(preparations == 3)
+    _ = try await session.capture(on: display, rectangle: rectangle.insetBy(dx: 1, dy: 1), excluding: [1, 2])
+    #expect(preparations == 4)
+    shouldFail = true
+    await #expect(throws: ScreenshotCaptureSession.Failure.self) {
+      try await session.capture(on: display, rectangle: rectangle.insetBy(dx: 1, dy: 1), excluding: [1, 2])
+    }
+    shouldFail = false
+    _ = try await session.capture(on: display, rectangle: rectangle.insetBy(dx: 1, dy: 1), excluding: [1, 2])
+    #expect(preparations == 5)
+    session.reset()
+    _ = try await session.capture(on: display, rectangle: rectangle.insetBy(dx: 1, dy: 1), excluding: [1, 2])
+    #expect(preparations == 6)
+  }
+
+  @Test("Resetting region capture while preparing prevents stale configuration reuse")
+  func regionCaptureResetDuringPreparation() async throws {
+    let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let image = try #require(context.makeImage())
+    let (events, continuation) = AsyncStream<Void>.makeStream()
+    var resume: CheckedContinuation<Void, Never>?
+    var captures = 0
+    let session = ScreenshotCaptureSession.SelectionCapture { _ in
+      await withCheckedContinuation { pending in
+        resume = pending
+        continuation.yield(())
+      }
+      return .init { captures += 1; return image }
+    }
+    let display = Self.displays[0]
+    let task = Task { try await session.capture(on: display, rectangle: display.captureFrame, excluding: [1]) }
+    var iterator = events.makeAsyncIterator()
+    _ = await iterator.next()
+    session.reset()
+    resume?.resume()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(captures == 0)
+  }
+
+  @Test("Prepared region capture releases the cached resource when the session ends")
+  func regionCaptureReleasesPreparedResource() async throws {
+    final class Resource {}
+    let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let image = try #require(context.makeImage())
+    weak var resource: Resource?
+    let session = ScreenshotCaptureSession.SelectionCapture { _ in
+      let retained = Resource()
+      resource = retained
+      return .init {
+        withExtendedLifetime(retained) { image }
+      }
+    }
+    let display = Self.displays[0]
+    _ = try await session.capture(on: display, rectangle: display.captureFrame, excluding: [1])
+    #expect(resource != nil)
+    session.reset()
+    #expect(resource == nil)
   }
 
   @Test("Scroll events waking the capture loop cannot skip its minimum frame interval")
@@ -472,9 +584,13 @@ struct ScreenshotSelectionTests {
     let views = descendants(content)
     let directions = try #require(views.compactMap { $0 as? NSSegmentedControl }.first)
     #expect(directions.segmentCount == 2 && !directions.isEnabled)
+    let speed = try #require(views.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 3 })
+    #expect(speed.selectedSegment == 0 && panel.scrollSpeed == .slow)
+    speed.selectedSegment = 2
+    #expect(panel.scrollSpeed == .fast)
     let buttons = views.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor && $0.target === panel }
     #expect(buttons.count == 4)
-    for control in [directions as NSControl] + buttons {
+    for control in [directions as NSControl, speed] + buttons {
       let frame = panel.convertToScreen(control.convert(control.bounds, to: nil))
       #expect(!frame.isEmpty && panel.frame.contains(frame))
       panel.updateMousePassthrough(at: NSPoint(x: frame.midX, y: frame.midY))
@@ -744,6 +860,9 @@ struct ScreenshotSelectionTests {
     let panel = try #require(window.scrollingPanel)
     #expect(controller.windows.allSatisfy { $0.ignoresMouseEvents && $0.selectionView.isScrolling })
     #expect(controller.windows.allSatisfy { $0.selectionView.frozen == nil && $0.annotationToolbar.isHidden })
+    #expect(controller.windows.allSatisfy {
+      $0.selectionView.onCapture == nil && $0.loadSelectionImage == nil && $0.onOutput == nil && $0.onLongScreenshot == nil
+    })
     #expect(panel.level.rawValue > window.level.rawValue)
     controller.cancel()
     #expect(try await task.value == nil)
@@ -769,6 +888,73 @@ struct ScreenshotSelectionTests {
     #expect(try await task.value == nil)
     #expect(window.scrollingPanel == nil)
     #expect(controller.windows.isEmpty)
+  }
+
+  @Test("Long capture releases frozen displays while selection is still active")
+  func scrollingReleasesFrozenDisplays() async throws {
+    weak var frozenImage: CGImage?
+    func hasFrozenImage() -> Bool { frozenImage != nil }
+    let controller = ScreenshotSelectionController(
+      displays: { [Self.displays[0]] }, pointerLocation: { NSPoint(x: -1000, y: -1000) }, presentWindow: { _, _ in },
+      captureRegion: { _, rectangle, _ in
+        NSImage(size: rectangle.size, flipped: false) { bounds in
+          NSColor.white.setFill()
+          bounds.fill()
+          return true
+        }
+      },
+      freezeDisplays: { _ in
+        autoreleasepool {
+          let context = CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+          let image = context?.makeImage()
+          frozenImage = image
+          return [image]
+        }
+      }, listWindows: { [] }
+    )
+    defer { controller.cancel() }
+    let task = Task { try await controller.select(pinImmediately: false) }
+    try await waitForSelection(controller)
+    #expect(hasFrozenImage())
+    let window = try #require(controller.windows.first)
+    autoreleasepool {
+      window.selectionView.beginSelection(at: NSPoint(x: 20, y: 30))
+      window.selectionView.endSelection(at: NSPoint(x: 220, y: 180))
+      window.beginLongScreenshot()
+    }
+    try #require(window.selectionView.isScrolling && window.scrollingPanel != nil && window.selectionView.frozen == nil)
+    for _ in 0..<2 {
+      await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+      }
+      autoreleasepool {
+        window.displayIfNeeded()
+        CATransaction.flush()
+      }
+    }
+    #expect(controller.isSelecting)
+    #expect(!hasFrozenImage())
+    controller.cancel()
+    #expect(try await task.value == nil)
+  }
+
+  @Test("Clearing the pixel loupe source releases the sampled parent image")
+  func clearingLoupeReleasesSource() throws {
+    let loupe = ScreenshotPixelLoupe()
+    weak var sampledImage: CGImage?
+    try autoreleasepool {
+      let context = try #require(CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      let image = try #require(context.makeImage())
+      sampledImage = image
+      loupe.source = image
+      loupe.update(near: NSPoint(x: 30, y: 40), in: NSRect(x: 0, y: 0, width: 800, height: 600))
+    }
+    #expect(sampledImage != nil && loupe.color != nil)
+    autoreleasepool { loupe.source = nil }
+    #expect(sampledImage == nil)
+    #expect(loupe.color == nil)
   }
 
   @Test("Long capture outputs the full PNG after a background preview", arguments: [false, true])

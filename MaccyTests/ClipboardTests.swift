@@ -89,6 +89,20 @@ extension SharedStateTests {
       #expect(copies.count == 1)
     }
 
+    @Test("A running clipboard timer does not retain its owner")
+    func clipboardTimerReleasesOwner() async throws {
+      let board = NSPasteboard.withUniqueName()
+      defer { board.releaseGlobally() }
+      weak var released: Clipboard?
+      var listener: Clipboard? = Clipboard(pasteboard: board, sourceIdentifier: { "local.maccy.fixture" })
+      released = listener
+      listener?.start()
+      listener?.start()
+      try await Task.sleep(for: .milliseconds(20))
+      listener = nil
+      #expect(released == nil)
+    }
+
     @Test("Mixed clipboard items do not retain disabled JPEG or HEIC representations")
     func removesAllDisabledImages() {
       Defaults[.enabledPasteboardTypes] = [.string]

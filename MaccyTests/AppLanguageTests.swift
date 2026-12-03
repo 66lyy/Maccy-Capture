@@ -1,11 +1,117 @@
 import AppKit
 import KeyboardShortcuts
+import SwiftUI
 import Testing
 @testable import Maccy
 
 @MainActor
 @Suite(.serialized)
 struct PreferencesWindowTests {
+  @Test("Preferences retain only the current and most recently used page")
+  func retainsRecentPagesOnly() {
+    let navigation = PreferencesNavigation()
+    #expect(navigation.retainedPages == [.general])
+    navigation.select(.storage)
+    #expect(navigation.retainedPages == [.general, .storage])
+    navigation.select(.general)
+    #expect(navigation.retainedPages == [.general, .storage])
+    navigation.select(.appearance)
+    #expect(navigation.selection == .appearance)
+    #expect(navigation.retainedPages == [.general, .appearance])
+    for page in PreferencesView.Page.allCases {
+      navigation.select(page)
+      #expect(navigation.retainedPages.count <= 2)
+      #expect(navigation.retainedPages.contains(page))
+    }
+  }
+
+  @Test("Storage toggle reads never write back or discard partially enabled types")
+  func storageToggleReadsDoNotWrite() {
+    var types: Set<NSPasteboard.PasteboardType> = [.png, .string]
+    var writes = 0
+    let binding = Binding(get: { types }, set: { types = $0; writes += 1 })
+    let images = StorageSettingsPane.typeBinding([.png, .tiff], enabledTypes: binding)
+    #expect(!images.wrappedValue)
+    #expect(types == [.png, .string])
+    #expect(writes == 0)
+    images.wrappedValue = true
+    #expect(types == [.png, .tiff, .string])
+    #expect(writes == 1)
+    images.wrappedValue = true
+    #expect(writes == 1)
+    types = [.tiff, .string]
+    #expect(!images.wrappedValue)
+    #expect(writes == 1)
+    images.wrappedValue = false
+    #expect(types == [.string])
+    #expect(writes == 2)
+  }
+
+  @Test("Ignored application metadata is reused and removed with its rule")
+  func ignoredApplicationMetadataIsBounded() {
+    let cache = IgnoredApplicationDetailsCache()
+    var requests: [String] = []
+    let resolve: (String) -> IgnoredApplicationDetailsCache.Details? = { identifier in
+      requests.append(identifier)
+      guard identifier != "missing" else { return nil }
+      return .init(name: identifier, icon: NSImage(size: NSSize(width: 16, height: 16)))
+    }
+    cache.synchronize(["first", "missing"], resolve: resolve)
+    cache.synchronize(["first", "missing"], resolve: resolve)
+    #expect(requests == ["first", "missing"])
+    cache.synchronize(["second"], resolve: resolve)
+    #expect(Set(cache.values.keys) == ["second"])
+    cache.synchronize(["missing"], resolve: resolve)
+    #expect(requests == ["first", "missing", "second", "missing"])
+    #expect(cache.values.isEmpty)
+  }
+
+  @Test("Returning to a recent preferences page reuses native shortcut controls")
+  func switchingPagesReusesControls() async throws {
+    try #require(AppDelegate.isTesting)
+    let controller = PreferencesWindowController(page: .shortcuts)
+    let window = try #require(controller.window)
+    defer { window.close() }
+    controller.show()
+    let contentView = try #require(window.contentView)
+    let original = try await stableRecorders(in: contentView, count: 9)
+    controller.navigation.select(.advanced)
+    _ = try await stableRecorders(in: contentView, count: 9, matching: original)
+    controller.navigation.select(.shortcuts)
+    let reused = try await stableRecorders(in: contentView, count: 9, matching: original)
+    #expect(reused == original)
+    controller.navigation.select(.advanced)
+    controller.navigation.select(.storage)
+    let evicted = try await stableRecorders(in: contentView, count: 0)
+    #expect(evicted.isEmpty)
+  }
+
+  private func stableRecorders(
+    in view: NSView, count: Int, matching expected: Set<ObjectIdentifier>? = nil
+  ) async throws -> Set<ObjectIdentifier> {
+    let deadline = ContinuousClock.now + .seconds(3)
+    var candidate: Set<ObjectIdentifier>?
+    var stableSince = ContinuousClock.now
+    while ContinuousClock.now < deadline {
+      view.layoutSubtreeIfNeeded()
+      view.window?.displayIfNeeded()
+      let current = Set(recorders(in: view).map(ObjectIdentifier.init))
+      if current.count == count, expected == nil || current == expected {
+        if candidate != current {
+          candidate = current
+          stableSince = .now
+        } else if stableSince.duration(to: .now) >= .milliseconds(150) {
+          return current
+        }
+      } else {
+        candidate = nil
+      }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    try #require(Bool(false), "Shortcut controls did not settle at the expected count and identities")
+    return []
+  }
+
   @Test("Opening settings keeps enough height for the sidebar and controls")
   func opensAtUsableSize() async throws {
     try #require(AppDelegate.isTesting)
@@ -31,7 +137,7 @@ struct PreferencesWindowTests {
   @Test("Navigation labels, page titles, and settings controls fit the window", arguments: [false, true])
   func settingsContentFits(useMinimumSize: Bool) async throws {
     try #require(AppDelegate.isTesting)
-    for page in [PreferencesView.Page.appearance, .shortcuts, .ignore] {
+    for page in [PreferencesView.Page.appearance, .shortcuts, .ignore, .storage] {
       var frames: [String: CGRect] = [:]
       let controller = PreferencesWindowController(page: page) { id, frame in
         frames[id] = frame

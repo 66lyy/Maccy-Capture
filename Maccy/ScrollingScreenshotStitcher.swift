@@ -1050,8 +1050,12 @@ nonisolated struct ScrollingScreenshotCadence {
   var isIdle: Bool { unchangedFrames >= 4 }
 
   mutating func delay(after result: ScrollingScreenshotStitcher.AppendResult, elapsed: Duration,
-                      scrollIsActive: Bool = false) -> Duration {
+                      scrollIsActive: Bool = false, automaticScroll: Bool = false) -> Duration {
     unchangedFrames = result == .unchanged ? min(4, unchangedFrames + 1) : 0
+    if automaticScroll {
+      let interval: Duration = unchangedFrames >= 2 ? .milliseconds(100) : .milliseconds(50)
+      return max(Self.minimumDelay, interval - max(.zero, elapsed))
+    }
     if scrollIsActive { return Self.minimumDelay }
     return max(Self.minimumDelay, (isIdle ? .milliseconds(150) : .milliseconds(50)) - max(.zero, elapsed))
   }

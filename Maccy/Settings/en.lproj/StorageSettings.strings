@@ -13,3 +13,9 @@
 "FirstCopiedAt" = "Time of first copy";
 "NumberOfCopies" = "Number of copies";
 "SortByTooltip" = "Default: Time of last copy.";
+"MemorySection" = "Memory";
+"ImageCacheLimit" = "Image cache limit:";
+"ImageCacheDisabled" = "No cache";
+"ImageCacheUsage" = "Estimated cache usage:";
+"ClearImageCache" = "Clear cache";
+"ImageCacheDescription" = "Limits cached history thumbnails and previews, not total app memory. Lowering the limit releases older cached images without deleting history or changing original images. Visible images, active screenshots and database memory are not included. Default: 64 MiB.";

@@ -88,4 +88,50 @@ final class JSONFormatterTests: XCTestCase {
       guard case .failure = JSONFormatter.format(invalid) else { XCTFail(invalid); continue }
     }
   }
+
+  func testPrettyFormattingRejectsExcessiveDepth() {
+    let nested = String(repeating: "[", count: 300) + "0" + String(repeating: "]", count: 300)
+    guard case .failure(let error) = JSONFormatter.format(nested) else {
+      XCTFail("Pretty formatting must bound indentation growth")
+      return
+    }
+    XCTAssertTrue(error.message.contains("limit"))
+  }
+
+  func testFormattingBoundsOutputAndTokenStorage() {
+    let rows = String(repeating: "0,", count: 270_000) + "0"
+    guard case .failure = JSONFormatter.format("[" + rows + "]") else {
+      XCTFail("Token storage must be bounded before building the entire result")
+      return
+    }
+  }
+
+  func testFormattingBoundsInput() {
+    let source = "[\"" + String(repeating: "a", count: JSONFormatter.maximumInputBytes) + "\"]"
+    guard case .failure(let error) = JSONFormatter.format(source) else {
+      XCTFail("Oversized input must be rejected before scanning")
+      return
+    }
+    XCTAssertTrue(error.message.contains("input limit"))
+  }
+
+  func testFormattingBoundsIndentationExpansion() {
+    let source = String(repeating: "[", count: 200)
+      + Array(repeating: "0", count: 30_000).joined(separator: ",")
+      + String(repeating: "]", count: 200)
+    guard case .failure(let error) = JSONFormatter.format(source) else {
+      XCTFail("Indentation must not expand a small input beyond the output budget")
+      return
+    }
+    XCTAssertTrue(error.message.contains("limit"))
+  }
+
+  @MainActor
+  func testCancelledFormattingDoesNotReturnCachedResult() async {
+    _ = JSONFormatter.format("[1,2,3]")
+    let task = Task { JSONFormatter.format("[1,2,3]") }
+    task.cancel()
+    let result = await task.value
+    XCTAssertEqual(result, .cancelled)
+  }
 }

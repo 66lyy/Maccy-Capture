@@ -178,6 +178,12 @@ final class ScrollingScreenshotPanel: NSPanel {
   private(set) var displayedHintKey = "ScreenshotLongHint"
   private lazy var directions = NSSegmentedControl(labels: [text("ScreenshotLongUp"), text("ScreenshotLongDown")],
     trackingMode: .momentary, target: self, action: #selector(scrollInSelectedDirection(_:)))
+  private lazy var speedControl = NSSegmentedControl(
+    labels: [text("ScreenshotLongSpeedSlow"), text("ScreenshotLongSpeedStandard"), text("ScreenshotLongSpeedFast")],
+    trackingMode: .selectOne, target: nil, action: nil)
+  var scrollSpeed: ScrollingScreenshotAutoScroll.Speed {
+    ScrollingScreenshotAutoScroll.Speed(rawValue: speedControl.selectedSegment) ?? .slow
+  }
   private lazy var accessButton = iconButton("gearshape", label: "ScreenshotOpenSettings", action: #selector(openAutoScrollSettings))
   private let autoLine = NSStackView()
   private let activityMonitor: ScrollingScreenshotActivityMonitor
@@ -192,6 +198,8 @@ final class ScrollingScreenshotPanel: NSPanel {
   private var editing = false
   var edit: ScrollingScreenshotEdit? { editor.edit }
   private let dimensions = NSTextField(labelWithString: "")
+  private let status = NSTextField(labelWithString: "")
+  private let statusIcon = NSImageView()
   private let hint = NSTextField(wrappingLabelWithString: "")
   private let warningIcon = NSImageView()
   private var outputButtons: [NSButton] = []
@@ -237,7 +245,7 @@ final class ScrollingScreenshotPanel: NSPanel {
        activityMonitor: ScrollingScreenshotActivityMonitor = .init()) {
     self.activityMonitor = activityMonitor
     let frame = Self.placement(
-      beside: rectangle, bounds: bounds, size: NSSize(width: 330, height: 276)
+      beside: rectangle, bounds: bounds, size: NSSize(width: 360, height: 380)
     )
     super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     self.level = NSWindow.Level(rawValue: level)
@@ -247,11 +255,17 @@ final class ScrollingScreenshotPanel: NSPanel {
     isOpaque = false
     backgroundColor = .clear
     hasShadow = true
-    let surface = GlassSurfaceView(frame: NSRect(origin: .zero, size: frame.size), cornerRadius: 16)
+    let surface = GlassSurfaceView(frame: NSRect(origin: .zero, size: frame.size), cornerRadius: 20)
     let group = GlassContainerView(frame: surface.bounds)
     group.autoresizingMask = [.width, .height]
     surface.controlsView.addSubview(group)
     contentView = surface
+    preview.wantsLayer = true
+    preview.layer?.cornerRadius = 10
+    preview.layer?.masksToBounds = true
+    preview.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.05).cgColor
+    preview.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.4).cgColor
+    preview.layer?.borderWidth = 0.5
     thumbnail.imageScaling = .scaleProportionallyUpOrDown
     for view in [thumbnail, editorScroll] {
       view.frame = preview.bounds
@@ -263,16 +277,25 @@ final class ScrollingScreenshotPanel: NSPanel {
     editorScroll.documentView = editor
     editorScroll.isHidden = true
     let title = NSTextField(labelWithString: text("ScreenshotLong"))
-    title.font = .systemFont(ofSize: 13, weight: .semibold)
+    title.font = .systemFont(ofSize: 14, weight: .semibold)
     dimensions.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
     dimensions.textColor = .secondaryLabelColor
     let cancel = iconButton("xmark", label: "ScreenshotCancel", action: #selector(cancelResult))
-    let header = NSStackView(views: [title, NSView(), dimensions, cancel])
+    let header = NSStackView(views: [title, NSView(), cancel])
     header.spacing = 8
+    status.font = .systemFont(ofSize: 11, weight: .medium)
+    status.setContentCompressionResistancePriority(.required, for: .horizontal)
+    statusIcon.imageScaling = .scaleProportionallyDown
+    statusIcon.widthAnchor.constraint(equalToConstant: 12).isActive = true
+    statusIcon.heightAnchor.constraint(equalToConstant: 12).isActive = true
+    let summary = NSStackView(views: [statusIcon, status, NSView(), dimensions])
+    summary.spacing = 6
+    summary.alignment = .centerY
     hint.stringValue = text("ScreenshotLongHint")
     hint.font = .systemFont(ofSize: 11)
     hint.textColor = .secondaryLabelColor
-    hint.preferredMaxLayoutWidth = frame.width - 52
+    hint.preferredMaxLayoutWidth = frame.width - 56
+    hint.maximumNumberOfLines = 3
     warningIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
     warningIcon.contentTintColor = .systemOrange
     warningIcon.isHidden = true
@@ -293,36 +316,57 @@ final class ScrollingScreenshotPanel: NSPanel {
     undo.isBordered = false
     editButton = edit
     undoButton = undo
-    let scrollLabel = NSTextField(labelWithString: text("ScreenshotLongAutoScroll"))
-    scrollLabel.font = .systemFont(ofSize: 12, weight: .medium)
-    directions.setAccessibilityLabel(scrollLabel.stringValue)
+    directions.setAccessibilityLabel(text("ScreenshotLongAutoScroll"))
     for (index, symbol, help) in [(0, "arrow.up", "ScreenshotLongAutoUp"), (1, "arrow.down", "ScreenshotLongAutoDown")] {
       directions.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
       directions.setToolTip(text(help), forSegment: index)
     }
     directions.segmentDistribution = .fillEqually
+    directions.controlSize = .large
+    directions.segmentStyle = .rounded
     directions.isEnabled = false
-    [scrollLabel, NSView(), accessButton, directions].forEach { autoLine.addArrangedSubview($0) }
+    speedControl.selectedSegment = ScrollingScreenshotAutoScroll.Speed.slow.rawValue
+    speedControl.segmentDistribution = .fillEqually
+    speedControl.controlSize = .small
+    speedControl.setAccessibilityLabel(text("ScreenshotLongSpeed"))
+    let speedLabel = NSTextField(labelWithString: text("ScreenshotLongSpeed"))
+    speedLabel.font = .systemFont(ofSize: 11)
+    speedLabel.textColor = .secondaryLabelColor
+    let speedRow = NSStackView(views: [speedLabel, NSView(), accessButton, speedControl])
+    speedRow.spacing = 8
+    autoLine.orientation = .vertical
+    autoLine.alignment = .leading
+    autoLine.spacing = 10
+    [directions, speedRow].forEach { autoLine.addArrangedSubview($0) }
+    directions.widthAnchor.constraint(equalTo: autoLine.widthAnchor).isActive = true
+    speedRow.widthAnchor.constraint(equalTo: autoLine.widthAnchor).isActive = true
+    speedControl.widthAnchor.constraint(equalToConstant: 180).isActive = true
     accessButton.isHidden = true
-    controls = [copy, pin, cancel, edit, undo, accessButton, directions]
+    controls = [copy, pin, cancel, edit, undo, accessButton, directions, speedControl]
     outputButtons.forEach { $0.isEnabled = false }
     edit.isEnabled = false
     undo.isHidden = true
     let actions = NSStackView(views: [edit, undo, NSView(), pin, copy])
     actions.spacing = 8
-    let rows = [header, preview, autoLine, hintLine, actions]
+    let separator = NSBox()
+    separator.boxType = .separator
+    let rows = [header, summary, preview, autoLine, hintLine, separator, actions]
     let stack = NSStackView(views: rows)
     stack.orientation = .vertical
     stack.alignment = .leading
-    stack.spacing = 8
+    stack.spacing = 10
     stack.translatesAutoresizingMaskIntoConstraints = false
     group.controlsView.addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: group.controlsView.leadingAnchor, constant: 14),
-      stack.trailingAnchor.constraint(equalTo: group.controlsView.trailingAnchor, constant: -14),
-      stack.topAnchor.constraint(equalTo: group.controlsView.topAnchor, constant: 12),
-      stack.bottomAnchor.constraint(equalTo: group.controlsView.bottomAnchor, constant: -12)
+      stack.leadingAnchor.constraint(equalTo: group.controlsView.leadingAnchor, constant: 16),
+      stack.trailingAnchor.constraint(equalTo: group.controlsView.trailingAnchor, constant: -16),
+      stack.topAnchor.constraint(equalTo: group.controlsView.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: group.controlsView.bottomAnchor, constant: -14)
     ] + rows.map { $0.widthAnchor.constraint(equalTo: stack.widthAnchor) })
+    let previewMinimum = preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 100)
+    previewMinimum.priority = .defaultHigh
+    previewMinimum.isActive = true
+    refreshHint()
     editor.onChange = { [weak self] in
       guard let self, let edit = self.editor.edit else { return }
       dimensions.stringValue = "\(edit.width) × \(edit.rows.count) px"
@@ -422,6 +466,8 @@ final class ScrollingScreenshotPanel: NSPanel {
 
   func setAutoScrolling(_ active: Bool, hintKey: String) {
     isAutoScrolling = active
+    directions.isEnabled = !active && !captureCapped
+    speedControl.isEnabled = !active
     if !active { activityMonitor.disarmStopClick() }
     accessButton.isHidden = hintKey != "ScreenshotLongAutoPermission" && hintKey != "ScreenshotLongAutoClickUnavailable"
     autoHint = hintKey
@@ -435,7 +481,7 @@ final class ScrollingScreenshotPanel: NSPanel {
     dimensions.stringValue = "\(width) × \(height) px"
     outputButtons.forEach { $0.isEnabled = true }
     editButton?.isEnabled = true
-    directions.isEnabled = !capped
+    directions.isEnabled = !capped && !isAutoScrolling
     captureCapped = capped
     refreshHint()
   }
@@ -473,11 +519,18 @@ final class ScrollingScreenshotPanel: NSPanel {
     let warns = !captureCapped && ["ScreenshotLongLostTrack", "ScreenshotLongSlowScroll",
       "ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion",
       "ScreenshotLongAutoClickUnavailable"].contains(displayedHintKey)
+    let statusKey = warns ? "ScreenshotLongStatusAttention"
+      : isAutoScrolling ? "ScreenshotLongStatusCapturing" : "ScreenshotLongStatusReady"
+    status.stringValue = text(statusKey)
+    status.textColor = warns ? .systemOrange : isAutoScrolling ? .controlAccentColor : .secondaryLabelColor
+    statusIcon.image = NSImage(systemSymbolName: warns ? "exclamationmark.circle.fill"
+      : isAutoScrolling ? "record.circle" : "checkmark.circle", accessibilityDescription: nil)
+    statusIcon.contentTintColor = status.textColor
     hint.textColor = warns ? .systemOrange : .secondaryLabelColor
     warningIcon.isHidden = !warns
     contentView?.wantsLayer = true
-    contentView?.layer?.cornerRadius = 16
-    contentView?.layer?.borderWidth = warns ? 2 : 0
+    contentView?.layer?.cornerRadius = 20
+    contentView?.layer?.borderWidth = warns ? 1 : 0
     contentView?.layer?.borderColor = NSColor.systemOrange.cgColor
   }
 
@@ -485,6 +538,8 @@ final class ScrollingScreenshotPanel: NSPanel {
     guard !editing, image != nil, let onEdit else { return }
     updateHint(capped: false, warning: .normal)
     editing = true
+    status.stringValue = text("ScreenshotLongEdit")
+    statusIcon.image = NSImage(systemSymbolName: "crop", accessibilityDescription: nil)
     stopMonitoringScrollEvents()
     autoLine.isHidden = true
     ignoresMouseEvents = false
@@ -548,8 +603,8 @@ final class ScrollingScreenshotPanel: NSPanel {
     button.contentTintColor = .secondaryLabelColor
     button.toolTip = text(label)
     button.setAccessibilityLabel(text(label))
-    button.widthAnchor.constraint(equalToConstant: 24).isActive = true
-    button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+    button.heightAnchor.constraint(equalToConstant: 28).isActive = true
     return button
   }
 
@@ -559,6 +614,8 @@ final class ScrollingScreenshotPanel: NSPanel {
     button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
     button.imagePosition = .imageLeading
     button.toolTip = text(help)
+    button.font = .systemFont(ofSize: 12, weight: .medium)
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
     return button
   }
 

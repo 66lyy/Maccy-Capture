@@ -9,7 +9,6 @@ import UniformTypeIdentifiers
 @Observable
 class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   private static let previewMaxParagraphSize = 10_000
-  private static let largePNGPixelLimit = 16 * 1024 * 1024
 
   static func == (lhs: HistoryItemDecorator, rhs: HistoryItemDecorator) -> Bool {
     return lhs.id == rhs.id
@@ -44,14 +43,22 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     return url.deletingPathExtension().lastPathComponent
   }
 
-  var hasImage: Bool { item.imageData != nil }
+  var hasImage: Bool { item.textRecognitionInput != nil }
   var hasFileURLs: Bool { !item.fileURLs.isEmpty }
   var hasPlainText: Bool { item.text != nil }
   var hasRichText: Bool { item.rtfData != nil || item.htmlData != nil }
 
-  var previewImageGenerationTask: Task<(), Error>?
-  var thumbnailImageGenerationTask: Task<(), Error>?
+  var previewImageGenerationTask: Task<NSImage?, Never>?
+  var thumbnailImageGenerationTask: Task<NSImage?, Never>?
   var previewImage: NSImage?
+  private(set) var imagePixelSize: NSSize?
+  private(set) var imageSize: String?
+  @ObservationIgnored private let imageCache: HistoryImageCache
+  @ObservationIgnored private var imageGeneration = UUID()
+  @ObservationIgnored private var thumbnailGeneration = UUID()
+  @ObservationIgnored private var previewGeneration = UUID()
+  @ObservationIgnored private var thumbnailBounds: NSSize?
+  @ObservationIgnored private var thumbnailRequests: Set<UUID> = []
   private(set) var cachedPreviewText: SizedString?
   var previewText: SizedString {
     if let cachedPreviewText { return cachedPreviewText }
@@ -67,11 +74,6 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   }
   var thumbnailImage: NSImage?
   var applicationImage: ApplicationImage
-
-  @ObservationIgnored
-  private(set) lazy var imageSize: String? = item.imageData.map {
-    ByteCountFormatter.string(fromByteCount: Int64($0.count), countStyle: .file)
-  }
 
   // 10k characters seems to be more than enough on large displays
   var text: String { previewText.string.shortened(to: 10_000) }
@@ -98,8 +100,7 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   // Describe the complete item independently of its potentially truncated visual content.
   var accessibilityLabel: String {
     var parts: [String] = []
-    if hasImage, let image = item.image {
-      let size = image.pixelSize
+    if hasImage, let size = imagePixelSize {
       parts.append(
         String(
           format: NSLocalizedString("history_item_image_accessibility_label_no_app", comment: ""),
@@ -107,6 +108,8 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
           Int(size.height)
         )
       )
+    } else if hasImage {
+      parts.append(NSLocalizedString("history_item_image_accessibility_generic", comment: ""))
     } else {
       parts.append(title)
     }
@@ -128,8 +131,9 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     return parts.joined(separator: ", ")
   }
 
-  init(_ item: HistoryItem, shortcuts: [KeyShortcut] = []) {
+  init(_ item: HistoryItem, shortcuts: [KeyShortcut] = [], imageCache: HistoryImageCache = .shared) {
     self.item = item
+    self.imageCache = imageCache
     self.shortcuts = shortcuts
     self.title = item.title
     self.applicationImage = ApplicationImageCache.shared.getImage(item: item)
@@ -138,97 +142,154 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     synchronizeItemTitle()
   }
 
+  isolated deinit {
+    thumbnailImageGenerationTask?.cancel()
+    previewImageGenerationTask?.cancel()
+    imageCache.remove(ownerID: id)
+  }
+
   @MainActor
   func ensureThumbnailImage() {
-    guard hasImage else {
-      return
+    let bounds = Self.thumbnailImageSize
+    if let thumbnailBounds, thumbnailBounds != bounds {
+      cancelThumbnailImage()
+      imageCache.remove(self, kind: .thumbnail)
+      thumbnailImage = nil
     }
-    guard thumbnailImage == nil else {
-      return
-    }
-    guard thumbnailImageGenerationTask == nil else {
-      return
-    }
-    thumbnailImageGenerationTask = Task { [weak self] in
-      guard !Task.isCancelled else { return }
-      self?.generateThumbnailImage()
-    }
+    thumbnailBounds = bounds
+    if thumbnailImage != nil { imageCache.touch(self, kind: .thumbnail); return }
+    guard thumbnailImageGenerationTask == nil else { return }
+    thumbnailImageGenerationTask = generateImage(kind: .thumbnail, bounds: bounds)
   }
 
   @MainActor
   func ensurePreviewImage() {
-    guard hasImage else {
-      return
-    }
-    guard previewImage == nil else {
-      return
-    }
-    guard previewImageGenerationTask == nil else {
-      return
-    }
-    previewImageGenerationTask = Task { [weak self] in
-      guard !Task.isCancelled else { return }
-      self?.generatePreviewImage()
-    }
+    if previewImage != nil { imageCache.touch(self, kind: .preview); return }
+    guard previewImageGenerationTask == nil else { return }
+    previewImageGenerationTask = generateImage(kind: .preview, bounds: Self.previewImageSize)
   }
 
   @MainActor
   func asyncGetPreviewImage() async -> NSImage? {
+    guard !Task.isCancelled else { return nil }
     if let image = previewImage {
+      imageCache.touch(self, kind: .preview)
       return image
     }
     ensurePreviewImage()
-    _ = await previewImageGenerationTask?.result
-    return previewImage
+    return await previewImageGenerationTask?.value
+  }
+
+  @MainActor
+  func asyncGetThumbnailImage() async -> NSImage? {
+    guard !Task.isCancelled else { return nil }
+    ensureThumbnailImage()
+    if let image = thumbnailImage { return image }
+    let request = UUID()
+    thumbnailRequests.insert(request)
+    defer { thumbnailRequests.remove(request) }
+    let generation = thumbnailGeneration
+    let task = thumbnailImageGenerationTask
+    let image = await withTaskCancellationHandler {
+      await task?.value
+    } onCancel: { [weak self] in
+      Task { @MainActor in
+        guard let self else { return }
+        self.thumbnailRequests.remove(request)
+        if self.thumbnailRequests.isEmpty, self.thumbnailGeneration == generation { self.cancelThumbnailImage() }
+      }
+    }
+    return Task.isCancelled ? nil : image
   }
 
   @MainActor
   func cleanupImages() {
-    thumbnailImageGenerationTask?.cancel()
-    previewImageGenerationTask?.cancel()
-    thumbnailImage?.recache()
-    previewImage?.recache()
+    imageGeneration = UUID()
+    cancelThumbnailImage()
+    cancelPreviewImage()
+    imageCache.remove(self)
     thumbnailImage = nil
     previewImage = nil
-    item.clearDecodedImageCache()
   }
 
-  @MainActor
-  private func generateThumbnailImage() {
-    thumbnailImage = resizedImage(to: Self.thumbnailImageSize)
+  func cancelThumbnailImage() {
+    thumbnailGeneration = UUID()
+    thumbnailImageGenerationTask?.cancel()
+    thumbnailImageGenerationTask = nil
+    thumbnailRequests.removeAll()
   }
 
-  @MainActor
-  private func generatePreviewImage() {
-    previewImage = resizedImage(to: Self.previewImageSize)
+  func cancelPreviewImage() {
+    previewGeneration = UUID()
+    previewImageGenerationTask?.cancel()
+    previewImageGenerationTask = nil
   }
 
-  private func resizedImage(to bounds: NSSize) -> NSImage? {
-    if let data = item.imageData,
-       let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-       CGImageSourceGetType(source) == UTType.png.identifier as CFString,
-       CGImageSourceGetCount(source) == 1,
-       let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-       let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
-       let height = properties[kCGImagePropertyPixelHeight] as? CGFloat,
-       width > 0, height > 0, width * height > CGFloat(Self.largePNGPixelLimit) {
-      let scale = min(bounds.width / width, bounds.height / height)
-      let size = NSSize(width: width * scale, height: height * scale)
-      let pixelScale = NSScreen.forPopup?.backingScaleFactor ?? 1
-      if scale < 1, let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceThumbnailMaxPixelSize: max(1, Int(ceil(max(size.width, size.height) * pixelScale)))
-      ] as CFDictionary) {
-        return NSImage(cgImage: thumbnail, size: size)
+  private func generateImage(kind: HistoryImageCache.Kind, bounds: NSSize) -> Task<NSImage?, Never>? {
+    guard let input = item.textRecognitionInput else { return nil }
+    let generation = imageGeneration
+    let thumbnailGeneration = self.thumbnailGeneration
+    let previewGeneration = self.previewGeneration
+    let pixelScale = NSScreen.forPopup?.backingScaleFactor ?? 1
+    return Task { [weak self] in
+      let worker = Task.detached(priority: .utility) {
+        await HistoryImagePipeline.shared.decode(input, bounds: bounds, pixelScale: pixelScale)
+      }
+      let result = await withTaskCancellationHandler {
+        await worker.value
+      } onCancel: { worker.cancel() }
+      guard let self, generation == imageGeneration,
+            kind != .thumbnail || thumbnailGeneration == self.thumbnailGeneration,
+            kind != .preview || previewGeneration == self.previewGeneration else { return nil }
+      defer {
+        switch kind {
+        case .thumbnail: thumbnailImageGenerationTask = nil
+        case .preview: previewImageGenerationTask = nil
+        }
+      }
+      guard !Task.isCancelled, let result else { return nil }
+      return install(result, kind: kind)
+    }
+  }
+
+  private func install(_ result: HistoryImageDecoder.Result, kind: HistoryImageCache.Kind) -> NSImage? {
+    imagePixelSize = result.pixelSize
+    imageSize = ByteCountFormatter.string(fromByteCount: Int64(result.byteCount), countStyle: .file)
+    let image: NSImage?
+    if let animated = result.animatedData {
+      image = NSImage(data: animated)
+      image?.size = result.size
+    } else {
+      image = result.raster.map { NSImage(cgImage: $0, size: result.size) }
+    }
+    guard let image else { return nil }
+    if imageCache.admit(self, kind: kind, cost: result.cost) {
+      switch kind {
+      case .thumbnail: thumbnailImage = image
+      case .preview: previewImage = image
       }
     }
-    return item.image?.resized(to: bounds)
+    return image
+  }
+
+  fileprivate func evictImage(_ kind: HistoryImageCache.Kind) {
+    switch kind {
+    case .thumbnail: thumbnailImage = nil
+    case .preview: previewImage = nil
+    }
   }
 
   @MainActor
   func sizeImages() {
-    generatePreviewImage()
-    generateThumbnailImage()
+    guard let input = item.textRecognitionInput else { return }
+    thumbnailBounds = Self.thumbnailImageSize
+    let pixelScale = NSScreen.forPopup?.backingScaleFactor ?? 1
+    if let result = HistoryImageDecoder.decode(input, bounds: Self.previewImageSize, pixelScale: pixelScale) {
+      _ = install(result, kind: .preview)
+    }
+    if let result = HistoryImageDecoder.decode(input, bounds: Self.thumbnailImageSize, pixelScale: pixelScale) {
+      _ = install(result, kind: .thumbnail)
+    }
   }
 
   func highlight(_ query: String, _ ranges: [Range<String.Index>]) {
@@ -286,4 +347,178 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
     }
   }
 
+}
+
+private actor HistoryImagePipeline {
+  static let shared = HistoryImagePipeline()
+
+  func decode(_ input: HistoryOCRCoordinator.Input, bounds: NSSize, pixelScale: CGFloat) -> HistoryImageDecoder.Result? {
+    autoreleasepool {
+      HistoryImageDecoder.decode(input, bounds: bounds, pixelScale: pixelScale)
+    }
+  }
+}
+
+@MainActor
+@Observable
+final class HistoryImageCache {
+  enum Kind: Hashable { case thumbnail, preview }
+
+  private struct Key: Hashable {
+    let owner: UUID
+    let kind: Kind
+  }
+
+  private struct Entry {
+    weak var owner: HistoryItemDecorator?
+    let cost: Int
+    var access: UInt64
+  }
+
+  static let shared = HistoryImageCache(followsPreferences: true)
+  static let limitOptions = [0, 16, 32, 64, 128, 256]
+  private(set) var maximumCost: Int
+  private(set) var totalCost = 0
+  @ObservationIgnored private var entries: [Key: Entry] = [:]
+  @ObservationIgnored private var clock: UInt64 = 0
+  @ObservationIgnored private var preferencesTask: Task<Void, Never>?
+
+  init(maximumCost: Int = 64 * 1_048_576, followsPreferences: Bool = false) {
+    self.maximumCost = followsPreferences ? Self.byteLimit(Defaults[.historyImageCacheLimit]) : max(0, maximumCost)
+    if followsPreferences {
+      preferencesTask = Task { @MainActor [weak self] in
+        for await limit in Defaults.updates(.historyImageCacheLimit) {
+          guard !Task.isCancelled else { return }
+          self?.setMaximumCost(Self.byteLimit(limit))
+        }
+      }
+    }
+  }
+
+  isolated deinit {
+    preferencesTask?.cancel()
+  }
+
+  static func byteLimit(_ mebibytes: Int) -> Int {
+    min(256, max(0, mebibytes)) * 1_048_576
+  }
+
+  func setMaximumCost(_ cost: Int) {
+    maximumCost = max(0, cost)
+    trim(to: maximumCost)
+  }
+
+  func removeAll() {
+    let removed = entries
+    entries.removeAll()
+    totalCost = 0
+    for (key, entry) in removed {
+      entry.owner?.evictImage(key.kind)
+    }
+  }
+
+  func touch(_ owner: HistoryItemDecorator, kind: Kind) {
+    clock &+= 1
+    entries[Key(owner: owner.id, kind: kind)]?.access = clock
+  }
+
+  func admit(_ owner: HistoryItemDecorator, kind: Kind, cost: Int) -> Bool {
+    let key = Key(owner: owner.id, kind: kind)
+    for dead in entries.keys.filter({ entries[$0]?.owner == nil }) {
+      totalCost -= entries.removeValue(forKey: dead)?.cost ?? 0
+    }
+    if let previous = entries.removeValue(forKey: key) {
+      totalCost -= previous.cost
+      owner.evictImage(kind)
+    }
+    guard cost > 0, cost <= maximumCost else { return false }
+    trim(to: maximumCost - cost)
+    clock &+= 1
+    entries[key] = Entry(owner: owner, cost: cost, access: clock)
+    totalCost += cost
+    return true
+  }
+
+  func remove(_ owner: HistoryItemDecorator) {
+    remove(ownerID: owner.id)
+  }
+
+  func remove(ownerID: UUID) {
+    for kind in [Kind.thumbnail, .preview] {
+      totalCost -= entries.removeValue(forKey: Key(owner: ownerID, kind: kind))?.cost ?? 0
+    }
+  }
+
+  func remove(_ owner: HistoryItemDecorator, kind: Kind) {
+    totalCost -= entries.removeValue(forKey: Key(owner: owner.id, kind: kind))?.cost ?? 0
+  }
+
+  private func trim(to cost: Int) {
+    while totalCost > cost, let oldest = entries.min(by: { $0.value.access < $1.value.access }) {
+      entries.removeValue(forKey: oldest.key)
+      totalCost -= oldest.value.cost
+      oldest.value.owner?.evictImage(oldest.key.kind)
+    }
+  }
+}
+
+nonisolated enum HistoryImageDecoder {
+  private static let maximumRasterPixels = 4 * 1_048_576
+  private static let maximumAnimationCost = 8 * 1_048_576
+  private static let maximumAnimationFrames = 120
+
+  struct Result: Sendable {
+    let raster: CGImage?
+    let animatedData: Data?
+    let pixelSize: NSSize
+    let size: NSSize
+    let byteCount: Int
+    let cost: Int
+  }
+
+  static func decode(_ input: HistoryOCRCoordinator.Input, bounds: NSSize, pixelScale: CGFloat) -> Result? {
+    guard !Task.isCancelled, bounds.width > 0, bounds.height > 0,
+          bounds.width.isFinite, bounds.height.isFinite, pixelScale.isFinite, pixelScale > 0,
+          let data = input.data ?? input.fileURL?.localClipboardFileData(),
+          !Task.isCancelled,
+          let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int,
+          width > 0, height > 0, width <= Int.max / 4 / height else { return nil }
+    let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+    let swapsAxes = (5...8).contains(orientation)
+    let pixelSize = NSSize(width: swapsAxes ? height : width, height: swapsAxes ? width : height)
+    let dpiWidth = (properties[kCGImagePropertyDPIWidth] as? CGFloat).flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 72
+    let dpiHeight = (properties[kCGImagePropertyDPIHeight] as? CGFloat).flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 72
+    let logicalSize = NSSize(width: pixelSize.width * 72 / (swapsAxes ? dpiHeight : dpiWidth),
+                             height: pixelSize.height * 72 / (swapsAxes ? dpiWidth : dpiHeight))
+    guard logicalSize.width.isFinite, logicalSize.height.isFinite,
+          logicalSize.width > 0, logicalSize.height > 0 else { return nil }
+    let scale = min(1, bounds.width / logicalSize.width, bounds.height / logicalSize.height)
+    let size = NSSize(width: logicalSize.width * scale, height: logicalSize.height * scale)
+    if CGImageSourceGetType(source) == UTType.gif.identifier as CFString, CGImageSourceGetCount(source) > 1 {
+      let frames = CGImageSourceGetCount(source)
+      let rasterCost = width * height * 4
+      let estimate = rasterCost.multipliedReportingOverflow(by: frames)
+      let total = estimate.partialValue.addingReportingOverflow(data.count)
+      if !estimate.overflow, !total.overflow, total.partialValue <= maximumAnimationCost,
+         frames <= maximumAnimationFrames {
+        return Result(raster: nil, animatedData: data, pixelSize: pixelSize, size: size, byteCount: data.count,
+                      cost: total.partialValue)
+      }
+    }
+    let desired = min(1, size.width * pixelScale / pixelSize.width, size.height * pixelScale / pixelSize.height)
+    let budgetScale = sqrt(CGFloat(maximumRasterPixels) / (CGFloat(width) * CGFloat(height)))
+    let decodeScale = min(desired, budgetScale)
+    guard !Task.isCancelled,
+          let raster = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(floor(CGFloat(max(width, height)) * decodeScale)))
+          ] as CFDictionary), !Task.isCancelled else { return nil }
+    return Result(raster: raster, animatedData: nil, pixelSize: pixelSize, size: size, byteCount: data.count,
+                  cost: raster.bytesPerRow * raster.height)
+  }
 }

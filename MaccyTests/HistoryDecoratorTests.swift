@@ -1,11 +1,15 @@
 import AppKit
 import Testing
 import Defaults
+import ImageIO
+import UniformTypeIdentifiers
 @testable import Maccy
 
 extension SharedStateTests {
   @MainActor
   final class HistoryItemDecoratorTests {
+    nonisolated private static func isMainThread() -> Bool { Thread.isMainThread }
+
     let savedHighlightMatch = Defaults[.highlightMatch]
     let savedImageMaxHeight = Defaults[.imageMaxHeight]
 
@@ -116,6 +120,311 @@ extension SharedStateTests {
       let itemDecorator = historyItemDecorator(image)
       itemDecorator.sizeImages()
       #expect(try #require(itemDecorator.thumbnailImage).size == NSSize(width: 40, height: 40))
+    }
+
+    @Test("Static image previews downsample every supported format without retaining the original raster",
+          arguments: [UTType.png.identifier, UTType.jpeg.identifier, UTType.tiff.identifier])
+    func boundedStaticPreviews(identifier: String) async throws {
+      let data = try syntheticImage(width: 1200, height: 800, identifier: identifier)
+      let result = await Task.detached {
+        let decoded = HistoryImageDecoder.decode(.init(data: data, fileURL: nil),
+                                                bounds: NSSize(width: 120, height: 80), pixelScale: 2)
+        return (decoded, Self.isMainThread())
+      }.value
+      #expect(!result.1)
+      let decoded = try #require(result.0)
+      let raster = try #require(decoded.raster)
+      #expect(raster.width <= 240 && raster.height <= 160)
+      #expect(decoded.animatedData == nil)
+      #expect(decoded.pixelSize == NSSize(width: 1200, height: 800))
+      #expect(decoded.cost == raster.bytesPerRow * raster.height)
+      #expect(decoded.byteCount == data.count)
+    }
+
+    @Test("Clearing image tasks permits regeneration and rejects stale in-flight results")
+    func regenerateImages() async throws {
+      let data = try syntheticImage(width: 160, height: 80)
+      let decorator = historyItemDecorator(data, .png)
+      decorator.ensureThumbnailImage()
+      decorator.ensurePreviewImage()
+      let abandonedThumbnail = decorator.thumbnailImageGenerationTask
+      let abandonedPreview = decorator.previewImageGenerationTask
+      decorator.cleanupImages()
+      #expect(decorator.thumbnailImageGenerationTask == nil)
+      #expect(decorator.previewImageGenerationTask == nil)
+      #expect(await abandonedThumbnail?.value == nil)
+      #expect(await abandonedPreview?.value == nil)
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+      #expect(await decorator.asyncGetPreviewImage() != nil)
+      #expect(decorator.thumbnailImageGenerationTask == nil)
+      #expect(decorator.previewImageGenerationTask == nil)
+      #expect(decorator.imagePixelSize == NSSize(width: 160, height: 80))
+      decorator.cleanupImages()
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+      #expect(await decorator.asyncGetPreviewImage() != nil)
+    }
+
+    @Test("Thumbnail dimensions follow changed preferences without retaining completed tasks")
+    func changedThumbnailSize() async throws {
+      let decorator = historyItemDecorator(try syntheticImage(width: 160, height: 80), .png)
+      let original = try #require(await decorator.asyncGetThumbnailImage())
+      let preview = try #require(await decorator.asyncGetPreviewImage())
+      #expect(original.size.height == 40)
+      Defaults[.imageMaxHeight] = 20
+      let resized = try #require(await decorator.asyncGetThumbnailImage())
+      #expect(resized.size.height == 20)
+      #expect(decorator.thumbnailImageGenerationTask == nil)
+      #expect(decorator.previewImage === preview)
+    }
+
+    @Test("Image cache evicts least recent owners while keeping visible image references usable")
+    func boundedImageCache() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let cache = HistoryImageCache(maximumCost: 80 * 40 * 4 + 4096)
+      let first = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      let second = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      let visible = try #require(await first.asyncGetThumbnailImage())
+      #expect(first.thumbnailImage != nil)
+      #expect(await second.asyncGetThumbnailImage() != nil)
+      #expect(first.thumbnailImage == nil)
+      #expect(second.thumbnailImage != nil)
+      #expect(visible.size == NSSize(width: 80, height: 40))
+      #expect(cache.totalCost <= cache.maximumCost)
+      #expect(await first.asyncGetThumbnailImage() != nil)
+      #expect(second.thumbnailImage == nil)
+      first.cleanupImages()
+      second.cleanupImages()
+      #expect(cache.totalCost == 0)
+    }
+
+    @Test("The image cache does not retain history owners")
+    func imageCacheDoesNotRetainOwner() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let cache = HistoryImageCache(maximumCost: 32_768)
+      weak var released: HistoryItemDecorator?
+      var decorator: HistoryItemDecorator? = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      released = decorator
+      #expect(await decorator?.asyncGetThumbnailImage() != nil)
+      decorator = nil
+      #expect(released == nil)
+      #expect(cache.totalCost == 0)
+      let replacement = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      #expect(await replacement.asyncGetThumbnailImage() != nil)
+      #expect(cache.totalCost <= cache.maximumCost)
+    }
+
+    @Test("Rejecting an oversized replacement also releases the previous cached image")
+    func rejectImageCacheReplacement() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let cache = HistoryImageCache(maximumCost: 32_768)
+      let decorator = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+      #expect(!cache.admit(decorator, kind: .thumbnail, cost: Int.max))
+      #expect(decorator.thumbnailImage == nil)
+      #expect(cache.totalCost == 0)
+    }
+
+    @Test("Lowering the cache budget immediately evicts least recently used images")
+    func reducingImageCacheBudget() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let cache = HistoryImageCache(maximumCost: 1_048_576)
+      let first = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      let second = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      let visible = try #require(await first.asyncGetThumbnailImage())
+      let singleImageCost = cache.totalCost
+      #expect(await second.asyncGetThumbnailImage() != nil)
+      #expect(cache.totalCost == singleImageCost * 2)
+      #expect(await first.asyncGetThumbnailImage() === visible)
+      cache.setMaximumCost(singleImageCost)
+      #expect(first.thumbnailImage === visible)
+      #expect(second.thumbnailImage == nil)
+      #expect(cache.totalCost == singleImageCost)
+      cache.setMaximumCost(0)
+      #expect(first.thumbnailImage == nil)
+      #expect(cache.totalCost == 0)
+      #expect(visible.size == NSSize(width: 80, height: 40))
+      #expect(first.item.imageData == data)
+      #expect(second.item.imageData == data)
+      cache.setMaximumCost(singleImageCost)
+      #expect(await second.asyncGetThumbnailImage() != nil)
+      #expect(second.thumbnailImage != nil)
+    }
+
+    @Test("Clearing image cache releases both kinds without changing the limit or original data")
+    func clearImageCache() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let cache = HistoryImageCache(maximumCost: 1_048_576)
+      let decorator = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+      #expect(await decorator.asyncGetPreviewImage() != nil)
+      #expect(cache.totalCost > 0)
+      cache.removeAll()
+      #expect(cache.totalCost == 0)
+      #expect(cache.maximumCost == 1_048_576)
+      #expect(decorator.thumbnailImage == nil)
+      #expect(decorator.previewImage == nil)
+      #expect(decorator.item.imageData == data)
+      cache.removeAll()
+      decorator.cleanupImages()
+      #expect(cache.totalCost == 0)
+      #expect(await decorator.asyncGetPreviewImage() != nil)
+    }
+
+    @Test("Image cache preferences apply at startup and while running")
+    func liveImageCachePreference() async throws {
+      try #require(AppDelegate.isTesting)
+      let saved = Defaults[.historyImageCacheLimit]
+      defer { Defaults[.historyImageCacheLimit] = saved }
+      Defaults[.historyImageCacheLimit] = 16
+      let cache = HistoryImageCache(followsPreferences: true)
+      #expect(cache.maximumCost == 16 * 1_048_576)
+      let data = try syntheticImage(width: 80, height: 40)
+      let decorator = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+      for limit in [0, 128, 32] {
+        Defaults[.historyImageCacheLimit] = limit
+        let deadline = ContinuousClock.now + .seconds(2)
+        while cache.maximumCost != limit * 1_048_576 && ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(cache.maximumCost == limit * 1_048_576)
+        #expect(cache.totalCost == 0)
+        #expect(decorator.thumbnailImage == nil)
+      }
+      #expect(await decorator.asyncGetThumbnailImage() != nil)
+      #expect(decorator.thumbnailImage != nil)
+    }
+
+    @Test("The preferences observer does not retain its cache")
+    func imageCacheObserverLifetime() async {
+      weak var released: HistoryImageCache?
+      var cache: HistoryImageCache? = HistoryImageCache(followsPreferences: true)
+      released = cache
+      await Task.yield()
+      cache = nil
+      #expect(released == nil)
+    }
+
+    @Test("Corrupted cache preferences cannot overflow the byte budget", arguments: [
+      (Int.min, 0), (-1, 0), (0, 0), (64, 64 * 1_048_576), (Int.max, 256 * 1_048_576)
+    ])
+    func imageCacheLimitBounds(input: Int, expected: Int) {
+      #expect(HistoryImageCache.byteLimit(input) == expected)
+    }
+
+    @Test("Oversized preview targets are capped by the raster pixel budget")
+    func previewPixelBudget() async throws {
+      let data = try syntheticImage(width: 2400, height: 2400)
+      let decoded = await Task.detached {
+        HistoryImageDecoder.decode(.init(data: data, fileURL: nil),
+                                   bounds: NSSize(width: 10_000, height: 10_000), pixelScale: 2)
+      }.value
+      let raster = try #require(decoded?.raster)
+      #expect(raster.width * raster.height <= 4 * 1_048_576)
+    }
+
+    @Test("Very long images preserve their aspect ratio when downsampled")
+    func longImageAspectRatio() async throws {
+      let data = try syntheticImage(width: 400, height: 20_000)
+      let decoded = await Task.detached {
+        HistoryImageDecoder.decode(.init(data: data, fileURL: nil),
+                                   bounds: NSSize(width: 1200, height: 800), pixelScale: 2)
+      }.value
+      let result = try #require(decoded)
+      let raster = try #require(result.raster)
+      #expect(result.pixelSize == NSSize(width: 400, height: 20_000))
+      #expect(result.size == NSSize(width: 16, height: 800))
+      #expect(raster.width == 32)
+      #expect(raster.height == 1600)
+    }
+
+    @Test("Cancellation prevents queued image decoding")
+    func cancelledImageDecode() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let worker = Task.detached { () -> HistoryImageDecoder.Result? in
+        do { try await Task.sleep(for: .seconds(60)) } catch {}
+        return HistoryImageDecoder.decode(.init(data: data, fileURL: nil),
+                                          bounds: NSSize(width: 80, height: 40), pixelScale: 1)
+      }
+      worker.cancel()
+      #expect(await worker.value == nil)
+    }
+
+    @Test("A zero cache budget does not prevent the selected image from being delivered")
+    func uncachedImageDelivery() async throws {
+      let data = try syntheticImage(width: 80, height: 40)
+      let cache = HistoryImageCache(maximumCost: 0)
+      let decorator = HistoryItemDecorator(historyItemDecorator(data, .png).item, imageCache: cache)
+      #expect(await decorator.asyncGetPreviewImage() != nil)
+      #expect(decorator.previewImage == nil)
+      #expect(decorator.previewImageGenerationTask == nil)
+      #expect(cache.totalCost == 0)
+    }
+
+    @Test("Checking cross-device image capability does not read the image file")
+    func lazyFileImagePresence() {
+      let url = URL(fileURLWithPath: "/nonexistent-maccy-synthetic-image.jpeg")
+      let item = HistoryItem(contents: [
+        HistoryItemContent(type: NSPasteboard.PasteboardType.fileURL.rawValue, value: url.dataRepresentation),
+        HistoryItemContent(type: NSPasteboard.PasteboardType.universalClipboard.rawValue, value: Data())
+      ])
+      let decorator = HistoryItemDecorator(item)
+      #expect(decorator.hasImage)
+      #expect(decorator.imagePixelSize == nil)
+      #expect(decorator.imageSize == nil)
+      #expect(!decorator.accessibilityLabel.isEmpty)
+    }
+
+    @Test("Animated GIF inputs keep their animation representation")
+    func animatedGIF() throws {
+      let data = try syntheticGIF(width: 16, height: 16, frames: 2)
+      let result = try #require(HistoryImageDecoder.decode(.init(data: data, fileURL: nil),
+                                                         bounds: NSSize(width: 8, height: 8), pixelScale: 1))
+      #expect(result.animatedData == data)
+      #expect(result.raster == nil)
+      #expect(result.size == NSSize(width: 8, height: 8))
+      #expect(result.cost >= 16 * 16 * 4 * 2)
+    }
+
+    @Test("Large GIFs use a bounded first-frame preview without altering the original data",
+          arguments: [(width: 1024, height: 1024, frames: 3), (width: 8, height: 8, frames: 121)])
+    func boundedGIF(width: Int, height: Int, frames: Int) async throws {
+      let data = try syntheticGIF(width: width, height: height, frames: frames)
+      let result = await Task.detached {
+        HistoryImageDecoder.decode(.init(data: data, fileURL: nil),
+                                   bounds: NSSize(width: 64, height: 64), pixelScale: 2)
+      }.value
+      let decoded = try #require(result)
+      let raster = try #require(decoded.raster)
+      #expect(decoded.animatedData == nil)
+      #expect(raster.width <= 128 && raster.height <= 128)
+      #expect(decoded.byteCount == data.count)
+      #expect(CGImageSourceGetCount(try #require(CGImageSourceCreateWithData(data as CFData, nil))) == frames)
+    }
+
+    private func syntheticGIF(width: Int, height: Int, frames: Int) throws -> Data {
+      let png = try syntheticImage(width: width, height: height)
+      let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
+      let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+      let data = NSMutableData()
+      let destination = try #require(CGImageDestinationCreateWithData(data, UTType.gif.identifier as CFString, frames, nil))
+      for _ in 0..<frames { CGImageDestinationAddImage(destination, image, nil) }
+      #expect(CGImageDestinationFinalize(destination))
+      return data as Data
+    }
+
+    private func syntheticImage(width: Int, height: Int, identifier: String = UTType.png.identifier) throws -> Data {
+      let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+      context.setFillColor(red: 0.2, green: 0.4, blue: 0.7, alpha: 1)
+      context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+      let image = try #require(context.makeImage())
+      let data = NSMutableData()
+      let destination = try #require(CGImageDestinationCreateWithData(data, identifier as CFString, 1, nil))
+      CGImageDestinationAddImage(destination, image, nil)
+      #expect(CGImageDestinationFinalize(destination))
+      return data as Data
     }
 
     @Test("Rich text capability uses data presence", arguments: [NSPasteboard.PasteboardType.rtf, .html])

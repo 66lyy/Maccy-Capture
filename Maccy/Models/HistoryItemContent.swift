@@ -4,29 +4,35 @@ import SwiftData
 
 @Model
 class HistoryItemContent {
-  private struct Fingerprint {
-    let type: String
-    let value: Data?
-    let digest: Data
+  @Attribute(originalName: "type")
+  private var storedType: String = ""
+  @Attribute(originalName: "value")
+  private var storedValue: Data?
+
+  var type: String {
+    get { storedType }
+    set {
+      storedType = newValue
+      fingerprintDigest = nil
+    }
   }
-
-  var type: String = ""
-  var value: Data?
-
-  @Transient private var cachedFingerprint: Fingerprint?
+  var value: Data? {
+    get { storedValue }
+    set {
+      storedValue = newValue
+      fingerprintDigest = nil
+    }
+  }
+  var fingerprintDigest: Data?
 
   var fingerprint: Data {
-    let type = type
-    let value = value
-    if let cachedFingerprint, cachedFingerprint.type == type, cachedFingerprint.value == value {
-      return cachedFingerprint.digest
-    }
+    if let fingerprintDigest { return fingerprintDigest }
     var digest = SHA256()
     digest.update(data: Data(SHA256.hash(data: Data(type.utf8))))
     digest.update(data: Data([value == nil ? 0 : 1]))
     if let value { digest.update(data: value) }
     let fingerprint = Data(digest.finalize())
-    cachedFingerprint = Fingerprint(type: type, value: value, digest: fingerprint)
+    fingerprintDigest = fingerprint
     return fingerprint
   }
 
@@ -34,7 +40,7 @@ class HistoryItemContent {
   var item: HistoryItem?
 
   init(type: String, value: Data? = nil) {
-    self.type = type
-    self.value = value
+    self.storedType = type
+    self.storedValue = value
   }
 }

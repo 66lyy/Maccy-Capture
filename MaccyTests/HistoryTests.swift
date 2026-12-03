@@ -129,6 +129,33 @@ extension SharedStateTests {
       #expect(history.items.map(\.title) == expected)
     }
 
+    @Test("Mixed search falls back independently for pinned and unpinned items", arguments: [true, false])
+    func mixedSearchFallsBackPerGroup(pinnedHasExactMatch: Bool) async throws {
+      let searchMode = Defaults[.searchMode]
+      Defaults[.searchMode] = .mixed
+      defer {
+        Defaults[.searchMode] = searchMode
+        history.searchQuery = ""
+      }
+      let pinnedTitle = pinnedHasExactMatch ? "fbb exact" : "foo bar baz"
+      let unpinnedTitle = pinnedHasExactMatch ? "foo bar baz" : "fbb exact"
+      let pinned = historyItem(pinnedTitle)
+      pinned.pin = "b"
+      history.add(pinned)
+      history.add(historyItem(unpinnedTitle))
+      history.add(historyItem("zzzzzzzz"))
+
+      history.searchQuery = "fbb"
+
+      let deadline = ContinuousClock.now + .seconds(2)
+      while (history.pinnedItems.map(\.title) != [pinnedTitle]
+             || history.unpinnedItems.map(\.title) != [unpinnedTitle]) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(history.pinnedItems.map(\.title) == [pinnedTitle])
+      #expect(history.unpinnedItems.map(\.title) == [unpinnedTitle])
+    }
+
     @Test("A cancelled history load neither replaces the list nor trims storage")
     func cancelledLoadLeavesHistoryUntouched() async throws {
       let row = history.add(historyItem("stored"))
@@ -557,6 +584,101 @@ extension SharedStateTests {
       try assertStorageCounts(items: 1, contents: 2)
     }
 
+    @Test("Session aliases are bounded while recent modification references remain valid")
+    func boundedSessionAliases() throws {
+      let row = history.add(historyItem("bounded"))
+      for changeCount in 1...(History.maximumSessionAliases + 20) {
+        history.recordSessionAlias(changeCount, item: row.item)
+      }
+      #expect(history.sessionLog.count == History.maximumSessionAliases)
+      #expect(history.sessionLog[1] == nil)
+      #expect(history.sessionLog[History.maximumSessionAliases + 20] === row.item)
+      history.delete(row)
+      #expect(history.sessionLog.isEmpty)
+    }
+
+    @Test("A pending search does not retain its history")
+    func searchReleasesHistory() async throws {
+      weak var reference: History?
+      do {
+        let instance = History()
+        reference = instance
+        instance.searchQuery = "synthetic query"
+      }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(reference == nil)
+    }
+
+    @Test("Rapid search changes discard obsolete results")
+    func obsoleteSearchResults() async throws {
+      let mode = Defaults[.searchMode]
+      Defaults[.searchMode] = .exact
+      defer { Defaults[.searchMode] = mode; history.searchQuery = "" }
+      history.add(historyItem("first synthetic result"))
+      history.add(historyItem("latest synthetic result"))
+      history.searchQuery = "first"
+      history.searchQuery = "latest"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      #expect(history.items.map(\.title) == ["latest synthetic result"])
+    }
+
+    @Test("Background search refreshes preserve the chosen result", arguments: ["add", "ocr"])
+    func backgroundSearchPreservesSelection(refresh: String) async throws {
+      let mode = Defaults[.searchMode]
+      Defaults[.searchMode] = .exact
+      defer {
+        Defaults[.searchMode] = mode
+        history.searchQuery = ""
+        AppState.shared.navigator.select()
+      }
+      let selected = history.add(historyItem("needle first"))
+      history.add(historyItem("needle second"))
+      let screenshot = ocrItem(0)
+      screenshot.title = "Screenshot"
+      history.add(screenshot)
+      history.searchQuery = "needle"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      try #require(history.items.count == 2)
+      AppState.shared.navigator.select(item: selected)
+
+      if refresh == "add" {
+        history.add(historyItem("needle latest"))
+      } else {
+        history.applyRecognizedText("needle recognized", to: screenshot)
+      }
+      await history.waitForSearch()
+
+      #expect(history.items.count == 3)
+      #expect(AppState.shared.navigator.selection.first === selected)
+    }
+
+    @Test("OCR selects the first result when an active search was empty")
+    func ocrSelectsNewSearchResult() async throws {
+      let mode = Defaults[.searchMode]
+      Defaults[.searchMode] = .exact
+      defer {
+        Defaults[.searchMode] = mode
+        history.searchQuery = ""
+        AppState.shared.navigator.select()
+      }
+      let screenshot = ocrItem(0)
+      screenshot.title = "Screenshot"
+      let row = history.add(screenshot)
+      history.searchQuery = "recognized"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      try #require(history.items.isEmpty)
+      try #require(AppState.shared.navigator.selection.isEmpty)
+
+      history.applyRecognizedText("recognized", to: screenshot)
+      await history.waitForSearch()
+
+      #expect(history.items.toArray() == [row])
+      #expect(AppState.shared.navigator.selection.first === row)
+    }
+
     @Test("Deletion prunes all replacement aliases", arguments: ["delete", "clear", "clearAll", "limit"])
     func deletionPrunesAllReplacementAliases(path: String) {
       let savedChangeCount = Clipboard.shared.changeCount
@@ -824,6 +946,7 @@ extension SharedStateTests {
 
       recognizer.release()
       try await waitForOCR { !coordinator.isRunning }
+      await history.waitForSearch()
       #expect(history.items.toArray() == [row])
       #expect(row.title == "Screenshot")
       #expect(item.recognizedText == "recognized")

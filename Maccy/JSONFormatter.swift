@@ -23,6 +23,9 @@ nonisolated enum JSONFormatter {
   }
 
   static let automaticLimit = 1_048_576
+  static let maximumInputBytes = 8 * 1_048_576
+  static let maximumOutputBytes = 8 * 1_048_576
+  static let maximumTokens = 262_144
 
   private static func isWhitespace(_ byte: UInt8) -> Bool {
     byte == 32 || byte == 9 || byte == 10 || byte == 13
@@ -55,6 +58,9 @@ nonisolated enum JSONFormatter {
 
   static func format(_ text: String, style: Style = .pretty) -> Result {
     guard !Task.isCancelled else { return .cancelled }
+    guard text.utf8.count <= maximumInputBytes else {
+      return .failure(Failure(message: "Preview input limit exceeded", line: 1, column: 1))
+    }
     let key = (style.rawValue + ":" + text) as NSString
     if let entry = cache.values.object(forKey: key) { return entry.result }
     var scanner = Scanner(text: text, style: style)
@@ -98,6 +104,7 @@ nonisolated enum JSONFormatter {
     var nextCancellationCheck = 0
     var output = ""
     var offset = 0
+    var outputBytes = 0
     var tokens: [Token] = []
     var states: [State] = [.value]
 
@@ -110,7 +117,7 @@ nonisolated enum JSONFormatter {
       index += 1
       if index >= nextCancellationCheck {
         try Task.checkCancellation()
-        nextCancellationCheck = index + 65_536
+        nextCancellationCheck = index + 1_024
       }
     }
 
@@ -127,19 +134,24 @@ nonisolated enum JSONFormatter {
       return Failure(message: message, line: line, column: column)
     }
 
-    mutating func append(_ string: String, kind: Kind? = nil) {
+    mutating func append(_ string: String, kind: Kind? = nil) throws {
+      try Task.checkCancellation()
+      let byteCount = string.utf8.count
+      guard byteCount <= maximumOutputBytes - outputBytes,
+            kind == nil || tokens.count < maximumTokens else { throw fail("Preview output limit exceeded") }
       let length = string.utf16.count
       if let kind { tokens.append(Token(kind: kind, range: NSRange(location: offset, length: length))) }
       output += string
       offset += length
+      outputBytes += byteCount
     }
 
-    mutating func newline() {
-      if style == .pretty { append("\n" + String(repeating: "  ", count: (states.count - 1) / 2)) }
+    mutating func newline() throws {
+      if style == .pretty { try append("\n" + String(repeating: "  ", count: (states.count - 1) / 2)) }
     }
 
     mutating func punctuation() throws {
-      append(String(UnicodeScalar(bytes[index])), kind: .punctuation)
+      try append(String(UnicodeScalar(bytes[index])), kind: .punctuation)
       try advance()
     }
 
@@ -150,7 +162,7 @@ nonisolated enum JSONFormatter {
         let byte = bytes[index]
         if byte == 34 {
           try advance()
-          append(String(decoding: bytes[start..<index], as: UTF8.self), kind: kind)
+          try append(String(decoding: bytes[start..<index], as: UTF8.self), kind: kind)
           return
         }
         if byte < 32 { throw fail("Control character in string") }
@@ -192,7 +204,7 @@ nonisolated enum JSONFormatter {
         if index < bytes.count, bytes[index] == 43 || bytes[index] == 45 { try advance() }
         try requiredDigits()
       }
-      append(String(decoding: bytes[start..<index], as: UTF8.self), kind: .number)
+      try append(String(decoding: bytes[start..<index], as: UTF8.self), kind: .number)
     }
 
     mutating func digits() throws {
@@ -223,7 +235,7 @@ nonisolated enum JSONFormatter {
             try punctuation()
           } else {
             states[states.count - 1] = state == .objectFirst ? .key : .value
-            newline()
+            try newline()
           }
         case .key:
           guard byte == 34 else { throw fail("Expected object key") }
@@ -232,19 +244,19 @@ nonisolated enum JSONFormatter {
         case .colon:
           guard byte == 58 else { throw fail("Expected colon") }
           try punctuation()
-          if style == .pretty { append(" ") }
+          if style == .pretty { try append(" ") }
           states[states.count - 1] = .value
         case .objectNext, .arrayNext:
           if byte == (state == .objectNext ? 125 : 93) {
             states.removeLast()
             states.removeLast()
-            newline()
+            try newline()
             try punctuation()
           } else {
             guard byte == 44 else { throw fail("Expected comma or closing bracket") }
             try punctuation()
             states[states.count - 1] = state == .objectNext ? .key : .value
-            newline()
+            try newline()
           }
         case .value:
           if states.count == 1 { states[0] = .done } else {
@@ -252,6 +264,8 @@ nonisolated enum JSONFormatter {
           }
           switch byte {
           case 123, 91:
+            let depth = (states.count - 1) / 2
+            guard depth < (style == .pretty ? 256 : 16_384) else { throw fail("Preview nesting limit exceeded") }
             // The parent continuation identifies the container while reading its children.
             states.append(byte == 123 ? .objectNext : .arrayNext)
             states.append(byte == 123 ? .objectFirst : .arrayFirst)
@@ -264,7 +278,7 @@ nonisolated enum JSONFormatter {
               guard index < bytes.count, bytes[index] == expected else { throw fail("Invalid literal") }
               try advance()
             }
-            append(literal, kind: .literal)
+            try append(literal, kind: .literal)
           default: throw fail("Expected JSON value")
           }
         case .done: break
