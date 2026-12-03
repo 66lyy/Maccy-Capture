@@ -336,6 +336,17 @@ nonisolated struct ScrollingScreenshotStitcher {
     return result
   }
 
+  private func stationaryColumns(in next: RowSignatures) -> Range<Int>? {
+    let differences = rowDifferences(in: next, rows: 0..<frameHeight, shift: 0)
+    guard let columns = matchingColumns(differences).first,
+          differences.allSatisfy({ $0 >= columns.upperBound }) else { return nil }
+    let information = rowInformation(in: next, columns: columns)
+    let rows = information.informative.indices.filter { information.informative[$0] }
+    guard rows.count >= min(8, frameHeight),
+          Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { return nil }
+    return columns
+  }
+
   private func score(shift: Int, in next: RowSignatures, header: Int, trimmed: Int,
                      differences: [Int], columns: Range<Int>,
                      information: (old: RowInformation, new: RowInformation)) -> (value: Double, header: Int, trimmed: Int)? {
@@ -501,6 +512,7 @@ nonisolated struct ScrollingScreenshotStitcher {
     }
     guard let recovered else { return false }
     signatures = recovered.signatures
+    outputColumns = recovered.outputColumns
     footerHeight = recovered.footerHeight
     replacementTailHeight = recovered.replacementTailHeight
     referenceHeight = recovered.referenceHeight
@@ -538,6 +550,14 @@ nonisolated struct ScrollingScreenshotStitcher {
     }
     if !recoveryProbe, previousFrame?.values == keys.values {
       appendResult = .unchanged
+      return false
+    }
+    if let columns = stationaryColumns(in: keys) {
+      let previousColumns = outputColumns ?? 0..<binCount
+      outputColumns = 0..<min(previousColumns.upperBound, columns.upperBound)
+      signatures = keys
+      failedFrames = 0
+      appendResult = recoveryProbe ? .reanchored : .unchanged
       return false
     }
     var header = 0

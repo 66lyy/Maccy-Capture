@@ -147,6 +147,84 @@ struct ScreenshotCaptureTests {
       Dictionary(uniqueKeysWithValues: votes.sorted { $0.key > $1.key })) == expected)
   }
 
+  @Test("A stationary page does not lose tracking when its scrollbar appears or fades",
+        arguments: [false, true])
+  func scrollingStationaryScrollbar(initiallyVisible: Bool) throws {
+    let width = 800, frameHeight = 600, stride = width * 4
+    let page = scrollingTextContent(width: width, height: 900)
+    func frame(_ offset: Int, shade: UInt8?) -> [UInt8] {
+      var bytes = Array(page[(offset * stride)..<((offset + frameHeight) * stride)])
+      if let shade {
+        for row in 80..<180 {
+          for column in (width - 12)..<width {
+            let index = (row * width + column) * 4
+            for channel in 0..<3 { bytes[index + channel] = shade }
+          }
+        }
+      }
+      return bytes
+    }
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight, maximumPixels: width * 2000)
+    stitcher.append(rgba: frame(0, shade: initiallyVisible ? 100 : nil))
+    let saved = stitcher.pixels
+    for shade: UInt8? in [160, 200, nil, 100, nil] {
+      #expect({ !stitcher.append(rgba: frame(0, shade: shade)) }())
+      #expect(stitcher.appendResult == .unchanged && stitcher.isTracking)
+      #expect(stitcher.matchedShift == nil && stitcher.height == frameHeight)
+      #expect(stitcher.pixels == saved)
+    }
+    #expect(stitcher.imageWidth < width && stitcher.imageWidth >= width - 20)
+    #expect({ stitcher.append(rgba: frame(24, shade: 100)) }())
+    #expect(stitcher.height == frameHeight + 24 && stitcher.isTracking)
+    let output = try #require(stitcher.image)
+    let expected = page.prefix((frameHeight + 24) * stride).enumerated()
+      .filter { $0.offset % stride < output.width * 4 }.map(\.element)
+    #expect(try scrollingImagePixels(output) == expected)
+  }
+
+  @Test("A lost capture recovers its stationary scrollbar mask without revealing old scrollbar pixels")
+  func scrollingStationaryScrollbarRecovery() {
+    let width = 800, frameHeight = 600
+    let page = scrollingTextContent(width: width, height: 1600)
+    let stride = width * 4
+    let first = Array(page.prefix(frameHeight * stride))
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight, maximumPixels: width * 2000)
+    stitcher.append(rgba: first)
+    stitcher.append(rgba: Array(page[(800 * stride)..<(1400 * stride)]))
+    stitcher.append(rgba: Array(page[(900 * stride)..<(1500 * stride)]))
+    #expect(stitcher.isLost)
+    var returned = first
+    for row in 80..<180 {
+      for column in (width - 12)..<width {
+        let index = (row * width + column) * 4
+        for channel in 0..<3 { returned[index + channel] = 100 }
+      }
+    }
+    stitcher.append(rgba: returned)
+    #expect(stitcher.isTracking && stitcher.appendResult == .reanchored)
+    #expect(stitcher.imageWidth < width && stitcher.pixels == first)
+  }
+
+  @Test("Stationary matching cannot ignore changes in the body or a wide right-hand panel")
+  func scrollingStationaryBodyChange() {
+    let width = 800, frameHeight = 600
+    let page = scrollingTextContent(width: width, height: frameHeight)
+    for columns in [200..<210, 770..<800] {
+      var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight, maximumPixels: width * 2000)
+      stitcher.append(rgba: page)
+      var changed = page
+      for row in 80..<180 {
+        for column in columns {
+          let index = (row * width + column) * 4
+          for channel in 0..<3 { changed[index + channel] = 100 }
+        }
+      }
+      #expect({ !stitcher.append(rgba: changed) }())
+      #expect(!stitcher.isTracking && stitcher.appendResult == .unmatched)
+      #expect(stitcher.imageWidth == width && stitcher.pixels == page)
+    }
+  }
+
   @Test("Removing a scrollbar does not reveal its stale pixels in already stored rows",
         arguments: [false, true], [false, true])
   func scrollingHistoricalScrollbarCrop(fileBacked: Bool, upward: Bool) throws {

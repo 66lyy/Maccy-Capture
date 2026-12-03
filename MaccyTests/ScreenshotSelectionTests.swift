@@ -14,6 +14,8 @@ struct ScreenshotSelectionTests {
     let start = ContinuousClock.now
     #expect(scroll.delta(for: 240) == 20)
     #expect(ScrollingScreenshotAutoScroll(.down, target: target).delta(for: 1800) == -24)
+    #expect(ScrollingScreenshotAutoScroll(.down, target: target, speed: .fast).delta(for: 1800) == -96)
+    #expect(ScrollingScreenshotAutoScroll(.up, target: target, speed: .fast).delta(for: 240) == 40)
     #expect(scroll.advance(after: .unchanged, now: start) == .step)
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(200)) == .wait)
     #expect(scroll.advance(after: .upward, now: start + .milliseconds(250)) == .wait)
@@ -88,7 +90,7 @@ struct ScreenshotSelectionTests {
   }
 
   enum AutoScrollContent: Sendable {
-    case plain, hoverCard, settling, animation
+    case plain, hoverCard, settling, animatedPulse, animation
   }
 
   @MainActor
@@ -99,7 +101,7 @@ struct ScreenshotSelectionTests {
   }
 
   @Test("Auto-scroll stops safely and exports only continuous page rows",
-        arguments: [false, true], [AutoScrollContent.plain, .hoverCard, .settling, .animation])
+        arguments: [false, true], [AutoScrollContent.plain, .hoverCard, .settling, .animatedPulse, .animation])
   func automaticScrollStopAndExport(up: Bool, content: AutoScrollContent) async throws {
     let display = Self.displays[1]
     let target = ScreenshotElementDetection.Window(pid: 42, frame: display.captureFrame, id: 17)
@@ -110,6 +112,8 @@ struct ScreenshotSelectionTests {
     }
     let initialOffset = 160
     var offset = initialOffset, steps = 0
+    var lastPulse: ContinuousClock.Instant?
+    var capturesDuringMotion = 0
     var local: ((NSEvent) -> NSEvent?)?
     var stopClick: (() -> Void)?
     var canStop = false
@@ -155,6 +159,9 @@ struct ScreenshotSelectionTests {
       captureRegion: { _, _, _ in
         let pixels: [UInt8]
         switch (content, pointerMoves > 0) {
+        case (.animatedPulse, true) where lastPulse.map({ $0.duration(to: .now) < .milliseconds(150) }) == true:
+          capturesDuringMotion += 1
+          pixels = frame(at: offset, phase: capturesDuringMotion)
         case (.settling, true) where steps == 1 && animation.transitionCaptures < 2:
           animation.transitionCaptures += 1
           pixels = frame(at: offset, phase: animation.transitionCaptures)
@@ -185,6 +192,7 @@ struct ScreenshotSelectionTests {
         #expect(point == CGPoint(x: -750, y: 550))
         #expect(delta == (up ? 5 : -5))
         steps += 1
+        lastPulse = .now
         offset += up ? -4 : 4
         return true
       })
@@ -232,6 +240,7 @@ struct ScreenshotSelectionTests {
       #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
     }
     #expect(stopClick == nil)
+    if content == .animatedPulse { #expect(capturesDuringMotion == 0) }
     #expect(!panel.isAutoScrolling && window.ignoresMouseEvents && controller.isSelecting)
     let stopped = steps
     try await Task.sleep(for: .milliseconds(250))

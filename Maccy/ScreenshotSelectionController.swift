@@ -22,6 +22,7 @@ enum AutoScrollPermission: Hashable {
 }
 
 nonisolated struct ScrollingScreenshotAutoScroll {
+  static let settlingDelay: Duration = .milliseconds(180)
   enum Direction { case up, down }
   enum Action: Equatable { case wait, step, stop, noMotion }
   enum Speed: Int, CaseIterable {
@@ -31,7 +32,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
       switch self {
       case .slow: 24
       case .standard: 40
-      case .fast: 64
+      case .fast: 96
       }
     }
 
@@ -59,7 +60,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   }
 
   func delta(for height: CGFloat) -> Int32 {
-    let points = Int32(max(1, min(speed.maximumStep, (height / 12).rounded(.down))))
+    let points = Int32(max(1, min(speed.maximumStep, (height / (speed == .fast ? 6 : 12)).rounded(.down))))
     return direction == .up ? points : -points
   }
 
@@ -85,7 +86,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
       guard let lastMotion else {
         return lastStep.duration(to: now) >= (hasMoved ? .seconds(1) : .seconds(3)) ? .noMotion : .wait
       }
-      guard lastMotion.duration(to: now) >= .milliseconds(180),
+      guard lastMotion.duration(to: now) >= Self.settlingDelay,
             lastStep.duration(to: now) >= speed.interval else { return .wait }
     }
     lastStep = now
@@ -428,10 +429,12 @@ final class ScreenshotSelectionController {
     return frozen.cropping(to: pixels)
   }
 
-  private func configureAutoScroll(_ panel: ScrollingScreenshotPanel, captureRect: CGRect, didStart: @escaping () -> Void)
+  private func configureAutoScroll(_ panel: ScrollingScreenshotPanel, captureRect: CGRect,
+                                   didStart: @escaping () -> Void, didStep: @escaping () -> Void)
     -> (ScrollingScreenshotProcessor.Update) -> Void {
     let point = CGPoint(x: captureRect.midX, y: captureRect.midY)
     var automatic: ScrollingScreenshotAutoScroll?
+    var postedSteps = 0
     var requested: Set<AutoScrollPermission> = []
     let stop: (AutoScrollStopReason) -> Void = { [weak panel] reason in
       automatic = nil
@@ -455,6 +458,7 @@ final class ScreenshotSelectionController {
         return
       }
       automatic = ScrollingScreenshotAutoScroll(direction, target: target, speed: panel.scrollSpeed)
+      postedSteps = 0
       panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
       guard positionScrollPointer(point) else { stop(.target); return }
       didStart()
@@ -471,9 +475,17 @@ final class ScreenshotSelectionController {
           stop(.target)
           return
         }
+        postedSteps += 1
+        didStep()
       } else if action == .noMotion {
         stop(.noMotion)
       } else if action == .stop {
+        Self.autoScrollLogger.notice("""
+          Auto-scroll match status: steps=\(postedSteps, privacy: .public), \
+          result=\(String(describing: update.appendResult), privacy: .public), \
+          tracking=\(update.isTracking, privacy: .public), shift=\(update.matchedShift ?? 0, privacy: .public), \
+          limit=\(update.maximumMatchableShift, privacy: .public)
+          """)
         stop(update.appendResult == .invalid ? .invalid : .lostTrack)
       }
     }
@@ -605,6 +617,8 @@ final class ScreenshotSelectionController {
         autoScrollGeneration = UUID()
         autoScrollReadyAt = .now + .milliseconds(150)
         needsAutoScrollBaseline = true
+      } didStep: {
+        autoScrollReadyAt = .now + ScrollingScreenshotAutoScroll.settlingDelay
       }
       panel.onCancel = { [weak self] in self?.cancel() }
       panel.onScrollActivity = { [weak self] in
@@ -664,7 +678,7 @@ final class ScreenshotSelectionController {
             let started = ContinuousClock.now
             let captureGeneration = autoScrollGeneration
             let startsAutoScroll = needsAutoScrollBaseline && panel.isAutoScrolling
-            if startsAutoScroll { try await ContinuousClock().sleep(until: autoScrollReadyAt) }
+            if panel.isAutoScrolling { try await ContinuousClock().sleep(until: autoScrollReadyAt) }
             guard captureGeneration == autoScrollGeneration else { continue }
             let frame = try await captureRegion(display, captureRect, ids)
             guard !Task.isCancelled, isSelecting else { return }
