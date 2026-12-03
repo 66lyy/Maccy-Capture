@@ -28,14 +28,6 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   enum Speed: Int, CaseIterable {
     case slow, standard, fast
 
-    var maximumStep: CGFloat {
-      switch self {
-      case .slow: 24
-      case .standard: 40
-      case .fast: 96
-      }
-    }
-
     var interval: Duration {
       switch self {
       case .slow: .milliseconds(500)
@@ -60,7 +52,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   }
 
   func delta(for height: CGFloat) -> Int32 {
-    let points = Int32(max(1, min(speed.maximumStep, (height / (speed == .fast ? 6 : 12)).rounded(.down))))
+    let points = Int32(max(1, min(24, (height / 12).rounded(.down))))
     return direction == .up ? points : -points
   }
 
@@ -480,8 +472,9 @@ final class ScreenshotSelectionController {
       } else if action == .noMotion {
         stop(.noMotion)
       } else if action == .stop {
+        let speed = automatic?.speed.rawValue ?? -1
         Self.autoScrollLogger.notice("""
-          Auto-scroll match status: steps=\(postedSteps, privacy: .public), \
+          Auto-scroll match status: speed=\(speed, privacy: .public), steps=\(postedSteps, privacy: .public), \
           result=\(String(describing: update.appendResult), privacy: .public), \
           tracking=\(update.isTracking, privacy: .public), shift=\(update.matchedShift ?? 0, privacy: .public), \
           limit=\(update.maximumMatchableShift, privacy: .public)

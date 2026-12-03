@@ -461,6 +461,7 @@ nonisolated struct ScrollingScreenshotStitcher {
 
   mutating func prepareForAutoScroll() {
     lastFrame = nil
+    isLost = false
   }
 
   @discardableResult

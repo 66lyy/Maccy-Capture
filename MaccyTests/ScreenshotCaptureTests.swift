@@ -1299,6 +1299,30 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.isTracking && stitcher.pixels == expected)
   }
 
+  @Test("Explicit auto-scroll retry can validate nearby new rows after a stale lost state",
+        arguments: [false, true])
+  func scrollingAutoScrollRetryOverlap(up: Bool) async throws {
+    func image(_ offset: Int) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+      source.append(rgba: scrollingFrame(offset))
+      return try #require(source.image)
+    }
+    let processor = ScrollingScreenshotProcessor()
+    _ = try await processor.append(image(12), refreshPreview: true, maximumPixels: 8 * 200)
+    _ = try await processor.append(image(18), refreshPreview: true, maximumPixels: 8 * 200)
+    _ = try await processor.append(image(90), refreshPreview: false, maximumPixels: 8 * 200)
+    let lost = try await processor.append(image(120), refreshPreview: false, maximumPixels: 8 * 200)
+    #expect(!lost.isTracking && lost.height == 30)
+    let retry = try await processor.append(image(up ? 8 : 24), refreshPreview: true, maximumPixels: 8 * 200,
+                                           startsAutoScroll: true, automaticScroll: true)
+    #expect(retry.isTracking && retry.appendResult == .appended && retry.warning == .normal)
+    let saved = scrollingFrame(12) + scrollingFrame(18).suffix(6 * 32)
+    let expected = up ? Array(scrollingFrame(8).prefix(4 * 32)) + saved
+      : saved + scrollingFrame(24).suffix(6 * 32)
+    let output = try #require(try await processor.export())
+    #expect(try scrollingImagePixels(output.image) == expected)
+  }
+
   @Test("Auto-scroll retry preserves assembled rows until a safe anchor is found")
   func scrollingAutoScrollPreservesLongImage() async throws {
     func frame(_ start: Int) throws -> CGImage {
