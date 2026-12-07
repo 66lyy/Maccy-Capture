@@ -4,13 +4,8 @@ import SwiftUI
 @MainActor
 final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
   let navigation: PreferencesNavigation
-  private let prewarmsOnShow: Bool
-  private var prewarmTask: Task<Void, Never>?
-
-  init(page: PreferencesView.Page = .general, prewarmsOnShow: Bool = true,
-       onLayout: PreferencesView.LayoutObserver? = nil) {
+  init(page: PreferencesView.Page = .general, onLayout: PreferencesView.LayoutObserver? = nil) {
     navigation = PreferencesNavigation(page: page)
-    self.prewarmsOnShow = prewarmsOnShow
     let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 800)
     let availableWidth = visibleFrame.width - 24
     let availableHeight = visibleFrame.height - 24
@@ -57,40 +52,13 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
   required init?(coder: NSCoder) { nil }
 
-  isolated deinit {
-    prewarmTask?.cancel()
-  }
-
   func show() {
     NSApp.activate()
     window?.makeKeyAndOrderFront(nil)
     window?.orderFrontRegardless()
-    if prewarmsOnShow { startPrewarming() }
-  }
-
-  func startPrewarming(initialDelay: Duration = .milliseconds(300), pageDelay: Duration = .milliseconds(120)) {
-    guard prewarmTask == nil, navigation.retainedPages.count < PreferencesView.Page.allCases.count else { return }
-    prewarmTask = Task { @MainActor [weak self] in
-      do {
-        try await Task.sleep(for: initialDelay)
-        for page in PreferencesView.Page.allCases {
-          try Task.checkCancellation()
-          while ScreenshotCapture.shared.isCapturing || AppState.shared.appDelegate?.panel?.isPresented == true
-            || NSEvent.pressedMouseButtons != 0 {
-            try await Task.sleep(for: .milliseconds(200))
-          }
-          self?.navigation.prepare(page)
-          self?.window?.contentView?.layoutSubtreeIfNeeded()
-          try await Task.sleep(for: pageDelay)
-        }
-      } catch {}
-      if !Task.isCancelled { self?.prewarmTask = nil }
-    }
   }
 
   func windowWillClose(_ notification: Notification) {
-    prewarmTask?.cancel()
-    prewarmTask = nil
     window?.makeFirstResponder(nil)
     navigation.releaseInactivePages()
   }
@@ -116,7 +84,7 @@ final class PreferencesNavigation {
     selection = page
   }
 
-  func prepare(_ page: PreferencesView.Page) {
+  private func prepare(_ page: PreferencesView.Page) {
     if !retainedPages.contains(page) {
       retainedPages.append(page)
     }

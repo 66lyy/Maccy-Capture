@@ -225,6 +225,38 @@ struct ScreenshotCaptureTests {
     }
   }
 
+  @Test("Animated fixed headers are stationary only when every informative body row matches")
+  func scrollingStationaryAnimatedHeader() {
+    let width = 8, height = 200, stride = width * 4
+    func frame(_ offset: Int, phase: UInt8) -> [UInt8] {
+      var bytes = (offset..<(offset + height)).flatMap { row in
+        Array(scrollingFrame(row).prefix(stride))
+      }
+      for row in 0..<20 {
+        for column in 0..<width {
+          let index = (row * width + column) * 4
+          bytes[index] = phase; bytes[index + 1] = 40; bytes[index + 2] = 80
+        }
+      }
+      return bytes
+    }
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 500)
+    stitcher.append(rgba: frame(0, phase: 20))
+    let saved = stitcher.pixels
+    for phase: UInt8 in [40, 70, 100] {
+      #expect({ !stitcher.append(rgba: frame(0, phase: phase)) }())
+      #expect(stitcher.isTracking && stitcher.appendResult == .unchanged)
+      #expect(stitcher.pixels == saved)
+    }
+    #expect({ stitcher.append(rgba: frame(12, phase: 120)) }())
+    #expect(stitcher.isTracking && stitcher.height == height + 12)
+    let stitched = stitcher.pixels
+    var bodyChange = frame(12, phase: 140)
+    for index in (80 * stride)..<(100 * stride) { bodyChange[index] = 255 }
+    stitcher.append(rgba: bodyChange)
+    #expect(!stitcher.isTracking && stitcher.pixels == stitched)
+  }
+
   @Test("Removing a scrollbar does not reveal its stale pixels in already stored rows",
         arguments: [false, true], [false, true])
   func scrollingHistoricalScrollbarCrop(fileBacked: Bool, upward: Bool) throws {
@@ -1154,11 +1186,54 @@ struct ScreenshotCaptureTests {
     stitcher.append(rgba: frame(150))
     stitcher.append(rgba: frame(180))
     #expect(stitcher.isLost)
+    stitcher.prepareForAutoScroll()
+    #expect(stitcher.isLost && !stitcher.isTracking)
     stitcher.append(rgba: frame(0))
     #expect(stitcher.isLost)
     stitcher.append(rgba: [UInt8](repeating: 255, count: 8 * 24 * 4))
     #expect(stitcher.isLost)
     #expect({ stitcher.pixels == original }())
+  }
+
+  @Test("Repeated auto-scroll retries across a real gap never change saved pixels", arguments: [false, true])
+  func scrollingRetryAcrossGap(up: Bool) {
+    var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 300)
+    for start in [60, 66, 72] { stitcher.append(rgba: scrollingFrame(start)) }
+    let saved = stitcher.pixels
+    for start in [up ? 0 : 180, up ? 6 : 186] { stitcher.append(rgba: scrollingFrame(start)) }
+    #expect(stitcher.isLost)
+    for start in [up ? 6 : 186, up ? 12 : 192, up ? 54 : 78] {
+      stitcher.prepareForAutoScroll()
+      #expect(stitcher.isLost && !stitcher.isTracking)
+      stitcher.append(rgba: scrollingFrame(start), awaitingScrollSettlement: true)
+      #expect(stitcher.isLost && !stitcher.isTracking)
+      #expect(stitcher.height == 36 && stitcher.pixels == saved)
+    }
+    stitcher.append(rgba: scrollingFrame(up ? 60 : 72), awaitingScrollSettlement: true)
+    #expect(stitcher.appendResult == .reanchored && stitcher.isTracking)
+    #expect(stitcher.pixels == saved)
+    stitcher.append(rgba: scrollingFrame(up ? 54 : 78), awaitingScrollSettlement: true)
+    let expected = up ? Array(scrollingFrame(54).prefix(6 * 32)) + saved
+      : saved + scrollingFrame(78).suffix(6 * 32)
+    #expect(stitcher.isTracking && stitcher.pixels == expected)
+  }
+
+  @Test("Retry after even one unconfirmed frame cannot extend a stale canvas")
+  func scrollingRetryAfterTransientLoss() {
+    var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+    stitcher.append(rgba: scrollingFrame(40))
+    stitcher.append(rgba: scrollingFrame(44))
+    let saved = stitcher.pixels
+    stitcher.append(rgba: scrollingFrame(120), awaitingScrollSettlement: true)
+    #expect(!stitcher.isLost && !stitcher.isTracking)
+    stitcher.prepareForAutoScroll()
+    #expect(stitcher.isLost)
+    stitcher.append(rgba: scrollingFrame(48), awaitingScrollSettlement: true)
+    #expect(!stitcher.isTracking && stitcher.pixels == saved)
+    stitcher.append(rgba: scrollingFrame(44), awaitingScrollSettlement: true)
+    #expect(stitcher.isTracking && stitcher.pixels == saved)
+    stitcher.append(rgba: scrollingFrame(48), awaitingScrollSettlement: true)
+    #expect(stitcher.isTracking && stitcher.pixels == saved + scrollingFrame(48).suffix(4 * 32))
   }
 
   @Test("Processor reports match failures and hint recovery even without a refreshed thumbnail")
@@ -1195,7 +1270,7 @@ struct ScreenshotCaptureTests {
     #expect(resumed.height == 32)
   }
 
-  @Test("Auto-scroll refreshes a stale single-frame baseline and continues in either direction",
+  @Test("Auto-scroll preserves a lost single-frame baseline until its saved anchor is recovered",
         arguments: [false, true])
   func scrollingAutoScrollBaseline(up: Bool) async throws {
     func frame(_ start: Int) throws -> CGImage {
@@ -1210,9 +1285,14 @@ struct ScreenshotCaptureTests {
     #expect(!lost.isTracking && lost.warning == .lostTrack)
     let baseline = try await processor.append(frame(120), refreshPreview: false, maximumPixels: 8 * 200,
       startsAutoScroll: true)
-    #expect(baseline.isTracking && baseline.warning == .normal && baseline.thumbnail != nil)
+    #expect(!baseline.isTracking && baseline.warning == .lostTrack)
     #expect(baseline.height == 24)
-    let moved = try await processor.append(frame(up ? 116 : 124), refreshPreview: false, maximumPixels: 8 * 200)
+    let saved = try #require(try await processor.editingPreview()?.thumbnail)
+    #expect(try scrollingImagePixels(saved) == scrollingFrame(12))
+    let recovered = try await processor.append(frame(12), refreshPreview: false, maximumPixels: 8 * 200,
+      startsAutoScroll: true, automaticScroll: true)
+    #expect(recovered.isTracking && recovered.appendResult == .reanchored && recovered.warning == .normal)
+    let moved = try await processor.append(frame(up ? 8 : 16), refreshPreview: false, maximumPixels: 8 * 200)
     #expect(moved.isTracking && moved.appendResult == .appended && moved.height == 28)
   }
 
@@ -1299,7 +1379,7 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.isTracking && stitcher.pixels == expected)
   }
 
-  @Test("Explicit auto-scroll retry can validate nearby new rows after a stale lost state",
+  @Test("Explicit auto-scroll retry requires a saved anchor before extending either edge",
         arguments: [false, true])
   func scrollingAutoScrollRetryOverlap(up: Bool) async throws {
     func image(_ offset: Int) throws -> CGImage {
@@ -1315,8 +1395,16 @@ struct ScreenshotCaptureTests {
     #expect(!lost.isTracking && lost.height == 30)
     let retry = try await processor.append(image(up ? 8 : 24), refreshPreview: true, maximumPixels: 8 * 200,
                                            startsAutoScroll: true, automaticScroll: true)
-    #expect(retry.isTracking && retry.appendResult == .appended && retry.warning == .normal)
     let saved = scrollingFrame(12) + scrollingFrame(18).suffix(6 * 32)
+    #expect(!retry.isTracking && retry.warning == .lostTrack && retry.height == 30)
+    let frozen = try #require(try await processor.editingPreview()?.thumbnail)
+    #expect(try scrollingImagePixels(frozen) == saved)
+    let recovered = try await processor.append(image(18), refreshPreview: false, maximumPixels: 8 * 200,
+      startsAutoScroll: true, automaticScroll: true)
+    #expect(recovered.isTracking && recovered.appendResult == .reanchored && recovered.height == 30)
+    let resumed = try await processor.append(image(up ? 8 : 24), refreshPreview: true, maximumPixels: 8 * 200,
+      automaticScroll: true)
+    #expect(resumed.isTracking && resumed.appendResult == .appended && resumed.warning == .normal)
     let expected = up ? Array(scrollingFrame(8).prefix(4 * 32)) + saved
       : saved + scrollingFrame(24).suffix(6 * 32)
     let output = try #require(try await processor.export())

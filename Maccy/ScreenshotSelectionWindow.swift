@@ -82,7 +82,9 @@ final class ScreenshotSelectionWindow: ScreenshotAnnotationWindow {
 
 @MainActor
 final class ScrollingScreenshotActivityMonitor {
-  private static let mask: NSEvent.EventTypeMask = [.scrollWheel, .mouseMoved, .leftMouseDragged]
+  private static let mask: NSEvent.EventTypeMask = [
+    .scrollWheel, .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
+  ]
   private let addLocal: (@escaping (NSEvent) -> NSEvent?) -> Any?
   private let addGlobal: (@escaping (NSEvent) -> Void) -> Any?
   private let remove: (Any) -> Void
@@ -382,8 +384,12 @@ final class ScrollingScreenshotPanel: NSPanel {
   private func startMonitoringScrollEvents() {
     guard isVisible, !editing, !isMonitoringScrollEvents else { return }
     activityMonitor.start { [weak self] event in
-      if event.type == .scrollWheel { self?.onScrollActivity?() }
-      else { self?.updateMousePassthrough(at: NSEvent.mouseLocation) }
+      guard let self else { return }
+      if isAutoScrolling, !ScrollingScreenshotAutoScroll.isAutomaticEvent(event) {
+        onStopAutoScroll?()
+      }
+      if event.type == .scrollWheel { onScrollActivity?() }
+      else { updateMousePassthrough(at: NSEvent.mouseLocation) }
     }
     contentView?.layoutSubtreeIfNeeded()
     updateMousePassthrough(at: NSEvent.mouseLocation)
@@ -491,8 +497,7 @@ final class ScrollingScreenshotPanel: NSPanel {
   }
 
   func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool = false) {
-    if autoHint == "ScreenshotLongLostTrack",
-       isTracking || (trackingWarning == .lostTrack && warning == .normal) {
+    if autoHint == "ScreenshotLongLostTrack", isTracking {
       autoHint = nil
     }
     trackingWarning = warning
@@ -510,7 +515,7 @@ final class ScrollingScreenshotPanel: NSPanel {
       displayedHintKey = autoHint
     } else if trackingWarning == .lostTrack || autoHint == "ScreenshotLongLostTrack" {
       displayedHintKey = "ScreenshotLongLostTrack"
-    } else if trackingWarning == .tooFast, !isAutoScrolling {
+    } else if trackingWarning == .tooFast {
       displayedHintKey = "ScreenshotLongSlowScroll"
     } else {
       displayedHintKey = autoHint ?? "ScreenshotLongHint"

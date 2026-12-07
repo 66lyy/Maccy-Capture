@@ -338,13 +338,19 @@ nonisolated struct ScrollingScreenshotStitcher {
 
   private func stationaryColumns(in next: RowSignatures) -> Range<Int>? {
     let differences = rowDifferences(in: next, rows: 0..<frameHeight, shift: 0)
-    guard let columns = matchingColumns(differences).first,
-          differences.allSatisfy({ $0 >= columns.upperBound }) else { return nil }
-    let information = rowInformation(in: next, columns: columns)
-    let rows = information.informative.indices.filter { information.informative[$0] }
-    guard rows.count >= min(8, frameHeight),
-          Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { return nil }
-    return columns
+    for columns in [0..<binCount] + matchingColumns(differences) {
+      // An animated fixed toolbar must not keep resetting scroll settlement.
+      // Require exact zero-displacement matches in every remaining body row;
+      // only a bounded leading header and the existing scrollbar mask may vary.
+      let bodyStart = differences.lastIndex(where: { $0 < columns.upperBound }).map { $0 + 1 } ?? 0
+      guard bodyStart <= frameHeight / 8 else { continue }
+      let information = rowInformation(in: next, columns: columns)
+      let rows = (bodyStart..<frameHeight).filter { information.informative[$0] }
+      guard rows.count >= min(8, frameHeight),
+            Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { continue }
+      return columns
+    }
+    return nil
   }
 
   private func score(shift: Int, in next: RowSignatures, header: Int, trimmed: Int,
@@ -460,8 +466,10 @@ nonisolated struct ScrollingScreenshotStitcher {
   }
 
   mutating func prepareForAutoScroll() {
+    // Revalidate even a repeated frame, but keep a lost canvas frozen until a
+    // unique anchor inside its saved bounds has been confirmed by append().
     lastFrame = nil
-    isLost = false
+    if failedFrames > 0 { isLost = true }
   }
 
   @discardableResult
@@ -1120,12 +1128,7 @@ actor ScrollingScreenshotProcessor {
     }
     if startsAutoScroll, let current = stitcher {
       guard image.width == current.width, image.height == current.frameHeight else { throw Failure.invalidFrame }
-      if current.height == current.frameHeight, !current.capReached {
-        stitcher = nil
-        hintState = ScrollingScreenshotHintState()
-      } else {
-        stitcher?.prepareForAutoScroll()
-      }
+      stitcher?.prepareForAutoScroll()
     }
     if stitcher == nil {
       stitcher = ScrollingScreenshotStitcher(width: image.width, height: image.height, maximumPixels: maximumPixels)

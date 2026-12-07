@@ -81,7 +81,7 @@ struct ScreenshotSelectionTests {
     }
     panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-    panel.updateHint(capped: false, warning: .normal)
+    panel.updateHint(capped: false, warning: .normal, isTracking: true)
     #expect(panel.displayedHintKey == "ScreenshotLongHint")
     panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
     panel.updateHint(capped: false, warning: .normal)
@@ -91,6 +91,66 @@ struct ScreenshotSelectionTests {
     panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
     panel.updateHint(capped: false, warning: .lostTrack)
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+  }
+
+  @Test("Automatic capture shows both speed and loss warnings until tracking is confirmed")
+  func automaticWarningsStayVisible() {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    panel.updateHint(capped: false, warning: .tooFast, isTracking: true)
+    #expect(panel.displayedHintKey == "ScreenshotLongSlowScroll")
+    #expect(panel.contentView?.layer?.borderWidth == 1)
+    panel.updateHint(capped: false, warning: .lostTrack)
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
+    for _ in 0..<3 { panel.updateHint(capped: false, warning: .normal) }
+    #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+    panel.updateHint(capped: false, warning: .normal, isTracking: true)
+    #expect(panel.displayedHintKey == "ScreenshotLongHint")
+    #expect(panel.contentView?.layer?.borderWidth == 0)
+  }
+
+  @Test("Native movement, drags and trackpad scrolling yield control; tagged automatic wheels do not",
+        arguments: [NSEvent.EventType.mouseMoved, .leftMouseDragged, .rightMouseDragged,
+                    .otherMouseDragged, .scrollWheel])
+  func automaticInputYields(type: NSEvent.EventType) throws {
+    var observe: ((NSEvent) -> NSEvent?)?
+    let monitor = ScrollingScreenshotActivityMonitor(addLocal: { observe = $0; return NSObject() },
+      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} })
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0, activityMonitor: monitor)
+    defer { panel.close() }
+    panel.orderFrontRegardless()
+    var stops = 0
+    panel.onStopAutoScroll = {
+      stops += 1
+      panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
+    }
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    let handle = try #require(observe)
+    let automatic = try #require(ScrollingScreenshotAutoScroll.scrollEvent(at: CGPoint(x: 50, y: 50), delta: -24))
+    let autoEvent = try #require(NSEvent(cgEvent: automatic))
+    #expect(automatic.type == .scrollWheel)
+    #expect(ScrollingScreenshotAutoScroll.isAutomaticEvent(autoEvent))
+    #expect(handle(autoEvent) === autoEvent)
+    #expect(panel.isAutoScrolling && stops == 0)
+    let user: NSEvent
+    if type == .scrollWheel {
+      let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+        wheelCount: 2, wheel1: -17, wheel2: 9, wheel3: 0))
+      wheel.setIntegerValueField(.scrollWheelEventScrollPhase, value: 1)
+      user = try #require(NSEvent(cgEvent: wheel))
+    } else {
+      user = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: 70, y: 60),
+        modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+        eventNumber: 0, clickCount: 0, pressure: 0))
+    }
+    #expect(!ScrollingScreenshotAutoScroll.isAutomaticEvent(user))
+    #expect(handle(user) === user)
+    #expect(!panel.isAutoScrolling && stops == 1)
+    #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
   }
 
   enum AutoScrollContent: Sendable {
@@ -129,7 +189,6 @@ struct ScreenshotSelectionTests {
       })
     var missing: AutoScrollPermission? = .accessibility
     var requests: [AutoScrollPermission] = []
-    var pointerMoves = 0
     var hoverFrameCaptured = false
     let animation = AnimationPhase()
     func frame(at offset: Int, phase: Int = 0) -> [UInt8] {
@@ -162,7 +221,7 @@ struct ScreenshotSelectionTests {
     let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
       captureRegion: { _, _, _ in
         let pixels: [UInt8]
-        switch (content, pointerMoves > 0) {
+        switch (content, steps > 0) {
         case (.animatedPulse, true) where lastPulse.map({ $0.duration(to: .now) < .milliseconds(150) }) == true:
           capturesDuringMotion += 1
           pixels = frame(at: offset, phase: capturesDuringMotion)
@@ -172,7 +231,9 @@ struct ScreenshotSelectionTests {
         case (.hoverCard, true) where steps == 1 && !hoverFrameCaptured:
           hoverFrameCaptured = true
           pixels = frame(at: offset, phase: 1)
-        case (.animation, true) where animation.advance: pixels = frame(at: offset, phase: 2)
+        case (.animation, true) where animation.advance:
+          animation.transitionCaptures += 1
+          pixels = frame(at: offset, phase: 2 + animation.transitionCaptures)
         case (.animation, true):
           animation.firstFrameCaptures += 1
           pixels = frame(at: initialOffset)
@@ -187,11 +248,7 @@ struct ScreenshotSelectionTests {
         return NSImage(cgImage: image, size: NSSize(width: width, height: height))
       }, freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
       missingAutoScrollPermission: { missing }, requestAutoScrollPermission: { requests.append($0) },
-      positionScrollPointer: { point in
-        #expect(point == CGPoint(x: -750, y: 550))
-        pointerMoves += 1
-        return true
-      }, postScroll: { window, point, delta in
+      postScroll: { window, point, delta in
         #expect(window == target)
         #expect(point == CGPoint(x: -750, y: 550))
         #expect(delta == (up ? 5 : -5))
@@ -219,15 +276,21 @@ struct ScreenshotSelectionTests {
     #expect(requests == [.accessibility, .postEvents] && steps == 0)
     missing = nil
     panel.onAutoScroll?(up ? .up : .down)
-    #expect(!panel.isAutoScrolling && pointerMoves == 0)
+    #expect(!panel.isAutoScrolling && steps == 0)
     canStop = true
     panel.onAutoScroll?(up ? .up : .down)
-    #expect(panel.isAutoScrolling && window.ignoresMouseEvents && panel.ignoresMouseEvents && pointerMoves == 1)
+    #expect(panel.isAutoScrolling && window.ignoresMouseEvents && panel.ignoresMouseEvents && steps == 0)
     if content == .animation {
       for _ in 0..<200 where animation.firstFrameCaptures < 2 { try await Task.sleep(for: .milliseconds(10)) }
       try #require(animation.firstFrameCaptures >= 2 && steps == 1)
       #expect(panel.isAutoScrolling)
       animation.advance = true
+      for _ in 0..<100 where panel.displayedHintKey != "ScreenshotLongLostTrack" && panel.isAutoScrolling {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(panel.isAutoScrolling)
+      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+      #expect(panel.contentView?.layer?.borderWidth == 1)
       for _ in 0..<200 where panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
       #expect(steps == 1)
       #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
@@ -302,7 +365,7 @@ struct ScreenshotSelectionTests {
     #expect(panel.contentView?.layer?.borderWidth == 1)
     panel.updateHint(capped: false, warning: .lostTrack)
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-    panel.updateHint(capped: false, warning: .normal)
+    panel.updateHint(capped: false, warning: .normal, isTracking: true)
     #expect(panel.displayedHintKey == "ScreenshotLongHint")
     #expect(panel.contentView?.layer?.borderWidth == 0)
   }

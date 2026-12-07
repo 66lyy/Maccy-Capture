@@ -23,6 +23,20 @@ enum AutoScrollPermission: Hashable {
 
 nonisolated struct ScrollingScreenshotAutoScroll {
   static let settlingDelay: Duration = .milliseconds(180)
+  static let eventTag: Int64 = 0x4D_43_53_43_52_4C
+
+  static func scrollEvent(at point: CGPoint, delta: Int32) -> CGEvent? {
+    guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+      wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { return nil }
+    event.flags = []
+    event.location = point
+    event.setIntegerValueField(.eventSourceUserData, value: eventTag)
+    return event
+  }
+
+  static func isAutomaticEvent(_ event: NSEvent) -> Bool {
+    event.cgEvent?.getIntegerValueField(.eventSourceUserData) == eventTag
+  }
   enum Direction { case up, down }
   enum Action: Equatable { case wait, step, stop, noMotion }
   enum Speed: Int, CaseIterable {
@@ -232,7 +246,6 @@ final class ScreenshotSelectionController {
   private let makeScrollMonitor: @MainActor () -> ScrollingScreenshotActivityMonitor
   private let missingAutoScrollPermission: () -> AutoScrollPermission?
   private let requestAutoScrollPermission: (AutoScrollPermission) -> Void
-  private let positionScrollPointer: (CGPoint) -> Bool
   private let postScroll: (ScreenshotElementDetection.Window, CGPoint, Int32) -> Bool
 
   init(
@@ -252,15 +265,6 @@ final class ScreenshotSelectionController {
     makeScrollMonitor: @escaping @MainActor () -> ScrollingScreenshotActivityMonitor = { .init() },
     missingAutoScrollPermission: @escaping () -> AutoScrollPermission? = { AutoScrollPermission.missing() },
     requestAutoScrollPermission: @escaping (AutoScrollPermission) -> Void = { $0.request() },
-    positionScrollPointer: @escaping (CGPoint) -> Bool = {
-      guard !AppDelegate.isTesting, let source = CGEventSource(stateID: .privateState),
-            let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
-                                mouseCursorPosition: $0, mouseButton: .left),
-            CGWarpMouseCursorPosition($0) == .success else { return false }
-      event.flags = []
-      event.post(tap: .cghidEventTap)
-      return true
-    },
     postScroll: @escaping (ScreenshotElementDetection.Window, CGPoint, Int32) -> Bool = { target, point, delta in
       guard !AppDelegate.isTesting, let primary = NSScreen.screens.first else { return false }
       let screenPoint = NSPoint(x: point.x, y: primary.frame.maxY - point.y)
@@ -271,10 +275,8 @@ final class ScreenshotSelectionController {
         guard below != hit else { return false }
         hit = below
       }
-      guard hit == Int(target.id), let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-        wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { return false }
-      event.flags = []
-      event.location = point
+      guard hit == Int(target.id), let event = ScrollingScreenshotAutoScroll.scrollEvent(at: point, delta: delta)
+      else { return false }
       event.post(tap: .cghidEventTap)
       return true
     }
@@ -292,7 +294,6 @@ final class ScreenshotSelectionController {
     self.makeScrollMonitor = makeScrollMonitor
     self.missingAutoScrollPermission = missingAutoScrollPermission
     self.requestAutoScrollPermission = requestAutoScrollPermission
-    self.positionScrollPointer = positionScrollPointer
     self.postScroll = postScroll
   }
 
@@ -452,7 +453,6 @@ final class ScreenshotSelectionController {
       automatic = ScrollingScreenshotAutoScroll(direction, target: target, speed: panel.scrollSpeed)
       postedSteps = 0
       panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-      guard positionScrollPointer(point) else { stop(.target); return }
       didStart()
       scrollingDelayTask?.cancel()
     }
@@ -693,9 +693,7 @@ final class ScreenshotSelectionController {
               lastThumbnailUpdate = now
             }
             if !needsAutoScrollBaseline { advanceAutoScroll(update) }
-            let warning: ScrollingScreenshotHintState.Warning = panel.isAutoScrolling && !update.isTracking
-              ? .normal : update.warning
-            panel.updateHint(capped: update.capReached, warning: warning,
+            panel.updateHint(capped: update.capReached, warning: update.warning,
               isTracking: update.isTracking && update.appendResult != .invalid)
             if update.capReached { return }
             let active = scrollingLastActivity.map { $0.duration(to: .now) < .milliseconds(200) } ?? false

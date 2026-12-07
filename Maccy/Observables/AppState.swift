@@ -39,8 +39,7 @@ class AppState: Sendable {
   }
 
   private let about = About()
-  private var settingsWindowController: PreferencesWindowController?
-  @ObservationIgnored private var preferencesPrewarmTask: Task<Void, Never>?
+  private(set) var settingsWindowController: PreferencesWindowController?
 
   init(history: History, footer: Footer) {
     self.history = history
@@ -56,10 +55,6 @@ class AppState: Sendable {
       })
     preview.contentWidth = Defaults[.windowSize].width
     preview.slideoutWidth = Defaults[.previewWidth]
-  }
-
-  isolated deinit {
-    preferencesPrewarmTask?.cancel()
   }
 
   @MainActor
@@ -119,30 +114,7 @@ class AppState: Sendable {
   }
 
   @MainActor
-  func schedulePreferencesPrewarming() {
-    guard settingsWindowController == nil, preferencesPrewarmTask == nil else { return }
-    preferencesPrewarmTask = Task { @MainActor [weak self] in
-      do {
-        try await Task.sleep(for: .seconds(1))
-        while ScreenshotCapture.shared.isCapturing || self?.appDelegate?.panel?.isPresented == true
-          || NSEvent.pressedMouseButtons != 0 {
-          try await Task.sleep(for: .milliseconds(200))
-        }
-        try Task.checkCancellation()
-        guard let self else { return }
-        if self.settingsWindowController == nil {
-          self.settingsWindowController = PreferencesWindowController()
-          self.settingsWindowController?.startPrewarming()
-        }
-        self.preferencesPrewarmTask = nil
-      } catch {}
-    }
-  }
-
-  @MainActor
   func openPreferences() {
-    preferencesPrewarmTask?.cancel()
-    preferencesPrewarmTask = nil
     if settingsWindowController == nil {
       settingsWindowController = PreferencesWindowController()
     }

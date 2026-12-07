@@ -178,7 +178,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
     if !Self.isTesting {
       SoftwareUpdater.shared.start()
-      AppState.shared.schedulePreferencesPrewarming()
     }
   }
 

@@ -1,0 +1,209 @@
+{
+  "date": "2026-12-07",
+  "configuration": "Debug, code coverage enabled, ad-hoc signing, in-memory empty test database, isolated clipboard",
+  "baseline": "Initial checkout at e85dd5bf; original settings prewarm explicitly enabled in testing mode in a temporary copy",
+  "candidate": "On-demand preferences; no startup prewarm",
+  "method": "Three fresh processes per variant; no file-cache purge; 10 ms launch readiness polling",
+  "before": [
+    {
+      "launchReadyMilliseconds": 187.9751666674565,
+      "samples": [
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 21.625938415527344,
+          "residentMiB": 91.453125,
+          "seconds": 0.250178500000402
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 37.45410919189453,
+          "residentMiB": 107.296875,
+          "seconds": 1.0001444166664442
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 87.4698715209961,
+          "residentMiB": 167.71875,
+          "seconds": 3.0001442916673113
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 84.0792465209961,
+          "residentMiB": 167.71875,
+          "seconds": 5.00011641666606
+        }
+      ]
+    },
+    {
+      "launchReadyMilliseconds": 187.21045833262906,
+      "samples": [
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 22.547813415527344,
+          "residentMiB": 93.578125,
+          "seconds": 0.2620327083332086
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 37.48533630371094,
+          "residentMiB": 107.28125,
+          "seconds": 1.0120026666663762
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 87.8604965209961,
+          "residentMiB": 168.15625,
+          "seconds": 3.0042327499995736
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 84.4698715209961,
+          "residentMiB": 168.15625,
+          "seconds": 5.003702916666953
+        }
+      ]
+    },
+    {
+      "launchReadyMilliseconds": 174.7547916675103,
+      "samples": [
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 25.094688415527344,
+          "residentMiB": 96.375,
+          "seconds": 0.2621102916673408
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 37.50098419189453,
+          "residentMiB": 107.234375,
+          "seconds": 1.012087833332771
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 87.7511215209961,
+          "residentMiB": 167.890625,
+          "seconds": 3.012077249999493
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 84.3604965209961,
+          "residentMiB": 167.890625,
+          "seconds": 5.012097458333301
+        }
+      ]
+    }
+  ],
+  "after": [
+    {
+      "launchReadyMilliseconds": 400.21191666710365,
+      "samples": [
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 3.3286972045898438,
+          "residentMiB": 17.265625,
+          "seconds": 0.2500895416669664
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 37.251007080078125,
+          "residentMiB": 107.0625,
+          "seconds": 1.0000903333329916
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 33.876007080078125,
+          "residentMiB": 107.09375,
+          "seconds": 3.000127541667098
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 33.876007080078125,
+          "residentMiB": 107.09375,
+          "seconds": 5.000092708332886
+        }
+      ]
+    },
+    {
+      "launchReadyMilliseconds": 174.4962916673103,
+      "samples": [
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 24.750938415527344,
+          "residentMiB": 95.984375,
+          "seconds": 0.2618493333338847
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 37.813507080078125,
+          "residentMiB": 106.609375,
+          "seconds": 1.0003734583333426
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 34.422882080078125,
+          "residentMiB": 106.625,
+          "seconds": 3.007669166667256
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 34.422882080078125,
+          "residentMiB": 106.625,
+          "seconds": 5.0118501666675
+        }
+      ]
+    },
+    {
+      "launchReadyMilliseconds": 186.6172916670621,
+      "samples": [
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 23.407188415527344,
+          "residentMiB": 94.609375,
+          "seconds": 0.2613808333335328
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 37.37596130371094,
+          "residentMiB": 107.234375,
+          "seconds": 1.011419708333051
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 33.98533630371094,
+          "residentMiB": 107.25,
+          "seconds": 3.0113899583338934
+        },
+        {
+          "benchmarkAppIsActive": false,
+          "focusChanged": false,
+          "physicalFootprintMiB": 33.98533630371094,
+          "residentMiB": 107.25,
+          "seconds": 5.007297333333554
+        }
+      ]
+    }
+  ]
+}
