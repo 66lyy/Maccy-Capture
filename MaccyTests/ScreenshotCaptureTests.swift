@@ -1236,6 +1236,38 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.isTracking && stitcher.pixels == saved + scrollingFrame(48).suffix(4 * 32))
   }
 
+  @Test("One flickering frame during automatic scrolling recovers without retry or missing rows",
+        arguments: [false, true])
+  func scrollingSingleFrameFlicker(up: Bool) {
+    var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
+    let target = ScreenshotElementDetection.Window(pid: 1, frame: .zero, id: 12)
+    var scroll = ScrollingScreenshotAutoScroll(up ? .up : .down, target: target)
+    let start = ContinuousClock.now
+    let first = scrollingFrame(40)
+    stitcher.append(rgba: first)
+    #expect(scroll.advance(after: stitcher.appendResult, now: start) == .step)
+    let nextOffset = up ? 36 : 44
+    let next = scrollingFrame(nextOffset)
+    let flicker = zip(next, scrollingFrame(nextOffset + 1)).map { UInt8((Int($0) + Int($1)) / 2) }
+    stitcher.append(rgba: flicker, awaitingScrollSettlement: true)
+    #expect(!stitcher.isTracking && !stitcher.isLost && stitcher.pixels == first)
+    #expect(scroll.advance(after: stitcher.appendResult, isTracking: stitcher.isTracking,
+      now: start + .milliseconds(200)) == .wait)
+    stitcher.append(rgba: next, awaitingScrollSettlement: true)
+    #expect(stitcher.isTracking && !stitcher.isLost && stitcher.appendResult == .appended)
+    #expect(scroll.advance(after: stitcher.appendResult, isTracking: stitcher.isTracking,
+      now: start + .milliseconds(300)) == .wait)
+    stitcher.append(rgba: next, awaitingScrollSettlement: true)
+    #expect(scroll.advance(after: stitcher.appendResult, isTracking: stitcher.isTracking,
+      now: start + .milliseconds(500)) == .step)
+    let expected = up ? Array(next.prefix(4 * 32)) + first : first + next.suffix(4 * 32)
+    #expect(stitcher.pixels == expected)
+    let final = scrollingFrame(up ? 32 : 48)
+    stitcher.append(rgba: final, awaitingScrollSettlement: true)
+    #expect(stitcher.isTracking && !stitcher.isLost)
+    #expect(stitcher.pixels == (up ? Array(final.prefix(4 * 32)) + expected : expected + final.suffix(4 * 32)))
+  }
+
   @Test("Processor reports match failures and hint recovery even without a refreshed thumbnail")
   func scrollingProcessorHint() async throws {
     func frame(_ start: Int) throws -> CGImage {

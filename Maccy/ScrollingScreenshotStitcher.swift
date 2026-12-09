@@ -466,8 +466,9 @@ nonisolated struct ScrollingScreenshotStitcher {
   }
 
   mutating func prepareForAutoScroll() {
-    // Revalidate even a repeated frame, but keep a lost canvas frozen until a
-    // unique anchor inside its saved bounds has been confirmed by append().
+    // Called once at the start of a new automatic run, not for per-frame
+    // mismatches during an active run. A retry after an unconfirmed mismatch
+    // must find a unique anchor inside the saved bounds before appending rows.
     lastFrame = nil
     if failedFrames > 0 { isLost = true }
   }

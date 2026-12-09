@@ -117,8 +117,9 @@ struct ScreenshotSelectionTests {
                     .otherMouseDragged, .scrollWheel])
   func automaticInputYields(type: NSEvent.EventType) throws {
     var observe: ((NSEvent) -> NSEvent?)?
+    var pointer = NSPoint(x: -750, y: 550)
     let monitor = ScrollingScreenshotActivityMonitor(addLocal: { observe = $0; return NSObject() },
-      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} })
+      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} }, pointerLocation: { pointer })
     let panel = ScrollingScreenshotPanel(beside: .zero,
       bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0, activityMonitor: monitor)
     defer { panel.close() }
@@ -136,6 +137,7 @@ struct ScreenshotSelectionTests {
     #expect(ScrollingScreenshotAutoScroll.isAutomaticEvent(autoEvent))
     #expect(handle(autoEvent) === autoEvent)
     #expect(panel.isAutoScrolling && stops == 0)
+    if type == .mouseMoved { pointer.x += 20 }
     let user: NSEvent
     if type == .scrollWheel {
       let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
@@ -151,6 +153,56 @@ struct ScreenshotSelectionTests {
     #expect(handle(user) === user)
     #expect(!panel.isAutoScrolling && stops == 1)
     #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
+  }
+
+  @Test("Pointer jitter is tolerated without hiding slow deliberate movement, and restart resets the origin")
+  func automaticPointerTolerance() throws {
+    var observe: ((NSEvent) -> NSEvent?)?
+    var pointer = NSPoint(x: -750, y: 550)
+    let monitor = ScrollingScreenshotActivityMonitor(addLocal: { observe = $0; return NSObject() },
+      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} }, pointerLocation: { pointer })
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0, activityMonitor: monitor)
+    defer { panel.close() }
+    panel.orderFrontRegardless()
+    var stops = 0
+    panel.onStopAutoScroll = {
+      stops += 1
+      panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
+    }
+    let handle = try #require(observe)
+    let move = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: .zero,
+      modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+      eventNumber: 0, clickCount: 0, pressure: 0))
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    let origin = pointer
+    // Repeated oscillations stay near the starting point; travelled distance
+    // must not accumulate into an accidental stop.
+    for _ in 0..<10 {
+      for offset in [NSPoint(x: 1, y: 1), NSPoint(x: -2, y: -1), NSPoint(x: 3, y: 4)] {
+        pointer = NSPoint(x: origin.x + offset.x, y: origin.y + offset.y)
+        #expect(handle(move) === move)
+        #expect(panel.isAutoScrolling && stops == 0)
+      }
+    }
+    // Tiny steps in one direction must eventually stop: the origin is fixed,
+    // rather than advanced after every small event.
+    for distance in 1...6 {
+      pointer = NSPoint(x: origin.x + CGFloat(distance), y: origin.y)
+      #expect(handle(move) === move)
+      #expect(panel.isAutoScrolling && stops == 0)
+    }
+    pointer.x += 1
+    #expect(handle(move) === move)
+    #expect(!panel.isAutoScrolling && stops == 1)
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    pointer.x += 1
+    #expect(handle(move) === move)
+    #expect(panel.isAutoScrolling && stops == 1)
+    pointer.x += 4
+    pointer.y += 5
+    #expect(handle(move) === move)
+    #expect(!panel.isAutoScrolling && stops == 2)
   }
 
   enum AutoScrollContent: Sendable {

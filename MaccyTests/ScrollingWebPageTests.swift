@@ -42,8 +42,9 @@ struct ScrollingWebPageTests {
     let target = ScreenshotElementDetection.Window(pid: ProcessInfo.processInfo.processIdentifier,
       frame: display.captureFrame, id: CGWindowID(host.windowNumber))
     var observe: ((NSEvent) -> NSEvent?)?
+    var pointer = NSPoint(x: 200, y: 200)
     let monitor = ScrollingScreenshotActivityMonitor(addLocal: { observe = $0; return NSObject() },
-      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} })
+      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} }, pointerLocation: { pointer })
     var steps = 0
     var captures = 0
     let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
@@ -84,6 +85,16 @@ struct ScrollingWebPageTests {
       timestamp: ProcessInfo.processInfo.systemUptime,
       windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
     let handle = try #require(observe)
+    let stepsBeforeJitter = steps
+    for offset in [NSPoint(x: 1, y: 1), NSPoint(x: -2, y: -1), NSPoint(x: 3, y: 4)] {
+      pointer = NSPoint(x: 200 + offset.x, y: 200 + offset.y)
+      #expect(handle(user) === user)
+      #expect(panel.isAutoScrolling)
+    }
+    try await waitUntil { steps >= stepsBeforeJitter + 2 || !panel.isAutoScrolling }
+    try #require(steps >= stepsBeforeJitter + 2 && panel.isAutoScrolling)
+    try await Task.sleep(for: .milliseconds(220))
+    pointer.x += 12
     #expect(handle(user) === user)
     #expect(!panel.isAutoScrolling && panel.displayedHintKey == "ScreenshotLongAutoStopped")
     let stepsBeforeGap = steps
@@ -106,9 +117,10 @@ struct ScrollingWebPageTests {
     _ = try await web.evaluateJavaScript("scrollTo(0, \(initialOffset))")
     try await waitUntil { panel.displayedHintKey == "ScreenshotLongHint" }
     panel.onAutoScroll?(up ? .up : .down)
-    try await waitUntil(timeout: .seconds(15)) { steps >= stepsBeforeGap + 10 || !panel.isAutoScrolling }
-    try #require(steps >= stepsBeforeGap + 10 && panel.isAutoScrolling)
+    try await waitUntil(timeout: .seconds(15)) { steps >= stepsBeforeGap + 12 || !panel.isAutoScrolling }
+    try #require(steps >= stepsBeforeGap + 12 && panel.isAutoScrolling)
     try await Task.sleep(for: .milliseconds(220))
+    pointer.x += 12
     #expect(handle(user) === user)
     #expect(!panel.isAutoScrolling)
     let stoppedSteps = steps
