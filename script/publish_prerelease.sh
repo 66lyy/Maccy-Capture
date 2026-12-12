@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/release_common.sh"
 : "${GH_REPO:?GH_REPO must identify the destination repository}"
 : "${GITHUB_SHA:?GITHUB_SHA must identify the built commit}"
 : "${MACCY_DEFAULT_BRANCH:?MACCY_DEFAULT_BRANCH must identify the default branch}"
@@ -18,6 +20,7 @@ if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
 fi
 
 DIST_DIR="$(cd "$MACCY_DIST_DIR" && pwd)"
+SHA="$GITHUB_SHA"
 shopt -s nullglob
 ZIP_PACKAGES=("$DIST_DIR"/Maccy-Capture-*-"${GITHUB_SHA:0:12}"-universal.zip)
 DMG_PACKAGES=("$DIST_DIR"/Maccy-Capture-*-"${GITHUB_SHA:0:12}"-universal.dmg)
@@ -27,14 +30,18 @@ if [[ "${#ZIP_PACKAGES[@]}" -ne 1 || "${#DMG_PACKAGES[@]}" -ne 1 ||
   echo "Expected ZIP, DMG, checksums, build information and signed update metadata." >&2
   exit 2
 fi
-grep -Fxq "Source revision: $GITHUB_SHA" "$DIST_DIR/BUILD-INFO.txt"
+SHORT_VERSION="$(jq -r '.shortVersion' "$DIST_DIR/UPDATE-METADATA.json")"
+BUILD_VERSION="$(jq -r '.version' "$DIST_DIR/UPDATE-METADATA.json")"
+if [[ ! "$SHORT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
+  ! "$BUILD_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+  echo "Expected numeric release and build versions." >&2
+  exit 2
+fi
+ZIP="${ZIP_PACKAGES[0]##*/}"
+DMG="${DMG_PACKAGES[0]##*/}"
 (
   cd "$DIST_DIR"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum --check SHA256SUMS.txt
-  else
-    shasum -a 256 -c SHA256SUMS.txt
-  fi
+  check_release_files "$ZIP" "$DMG" "$SHORT_VERSION"
 )
 
 if grep -Fxq "Signing: fixed self-signed certificate; not Developer ID signed or notarized" "$DIST_DIR/BUILD-INFO.txt"; then
@@ -79,40 +86,6 @@ This is a test build of commit \`${GITHUB_SHA:0:12}\`.
 - 这不是上游官方版本，也不是稳定版。
 NOTES
 
-upload_immutable_asset() {
-  local tag="$1" file="$2" name state digest expected
-  name="$(basename "$file")"
-  state="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .state' <<< "$RELEASE")"
-  case "$state" in
-    "")
-      ;;
-    starter)
-      gh release delete-asset "$tag" "$name" --yes
-      ;;
-    uploaded)
-      digest="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest' <<< "$RELEASE")"
-      expected="sha256:$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$file")"
-      if [[ "$digest" == "$expected" ]]; then
-        return
-      fi
-      echo "Published asset does not match $name; refusing to replace it." >&2
-      return 2
-      ;;
-    *)
-      echo "Unexpected upload state for $name." >&2
-      return 2
-      ;;
-  esac
-  gh release upload "$tag" "$file"
-}
-
-SHORT_VERSION="$(jq -r '.shortVersion' "$DIST_DIR/UPDATE-METADATA.json")"
-BUILD_VERSION="$(jq -r '.version' "$DIST_DIR/UPDATE-METADATA.json")"
-if [[ ! "$SHORT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
-  ! "$BUILD_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
-  echo "Expected numeric release and build versions." >&2
-  exit 2
-fi
 RELEASE_TAG="maccy-capture-v$SHORT_VERSION-build$BUILD_VERSION"
 TITLE="Maccy Capture $SHORT_VERSION test build $BUILD_VERSION"
 PREVIOUS_TAG="$(gh api "repos/$GH_REPO/releases?per_page=30" | jq -r --arg tag "$RELEASE_TAG" \
@@ -140,37 +113,14 @@ if len(commits) > 50:
     print(f'- [and {len(commits) - 50} more / 更多更新](https://github.com/{repo}/compare/{previous}...{revision})')
 PY
 
-if ! gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
+find_release
+if [[ -z "$RELEASE_API" ]]; then
   gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$TITLE" \
     --notes-file "$NOTES_FILE" --draft --prerelease --latest=false
+  find_release
 fi
-RELEASE_API="$(gh release view "$RELEASE_TAG" --json apiUrl --jq .apiUrl)"
-RELEASE="$(gh api "$RELEASE_API")"
-upload_immutable_asset "$RELEASE_TAG" "${ZIP_PACKAGES[0]}"
-upload_immutable_asset "$RELEASE_TAG" "${DMG_PACKAGES[0]}"
-RELEASE="$(gh api "$RELEASE_API")"
-ZIP_NAME="$(basename "${ZIP_PACKAGES[0]}")"
-ASSET_ID="$(jq -r --arg name "$ZIP_NAME" '.assets[] | select(.name == $name and .state == "uploaded") | .id' <<< "$RELEASE")"
-if [[ ! "$ASSET_ID" =~ ^[0-9]+$ ]]; then
-  echo "Could not resolve the uploaded update archive." >&2
-  exit 2
-fi
-python3 "$(dirname "${BASH_SOURCE[0]}")/generate_update_feed.py" appcast \
-  --metadata "$DIST_DIR/UPDATE-METADATA.json" --repository "$GH_REPO" \
-  --asset-id "$ASSET_ID" --archive "${ZIP_PACKAGES[0]}" --output "$DIST_DIR/capture-appcast.xml"
-(
-  cd "$DIST_DIR"
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$ZIP_NAME" "$(basename "${DMG_PACKAGES[0]}")" \
-      BUILD-INFO.txt UPDATE-METADATA.json capture-appcast.xml > SHA256SUMS.txt
-  else
-    shasum -a 256 "$ZIP_NAME" "$(basename "${DMG_PACKAGES[0]}")" \
-      BUILD-INFO.txt UPDATE-METADATA.json capture-appcast.xml > SHA256SUMS.txt
-  fi
-)
-for name in BUILD-INFO.txt UPDATE-METADATA.json capture-appcast.xml SHA256SUMS.txt; do
-  upload_immutable_asset "$RELEASE_TAG" "$DIST_DIR/$name"
-done
+cd "$DIST_DIR"
+upload_release_assets "$ZIP" "$DMG"
 gh release edit "$RELEASE_TAG" --title "$TITLE" --notes-file "$NOTES_FILE" \
   --draft=false --prerelease --latest=false
 gh release view "$RELEASE_TAG" --json url --jq '.url'

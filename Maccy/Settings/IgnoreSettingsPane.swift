@@ -79,6 +79,29 @@ struct IgnoreSettingsPane: View {
   }
 }
 
+struct IgnoreRuleField: View {
+  let rule: String
+  let focus: FocusState<String?>.Binding
+  let update: (String) -> Bool
+  @State private var draft: String?
+
+  var body: some View {
+    TextField("", text: Binding(get: { draft ?? rule }, set: { draft = $0 }))
+      .focused(focus, equals: rule)
+      .onSubmit(commit)
+      .onChange(of: focus.wrappedValue) { previous, _ in
+        if previous == rule { commit() }
+      }
+  }
+
+  private func commit() {
+    guard let draft else { return }
+    self.draft = nil
+    guard draft != rule else { return }
+    if draft.isEmpty || !update(draft) { NSSound.beep() }
+  }
+}
+
 extension View {
   func ignoreRulesList(isEmpty: Bool) -> some View {
     listStyle(.plain)

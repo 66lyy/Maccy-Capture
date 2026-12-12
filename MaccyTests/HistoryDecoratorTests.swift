@@ -69,11 +69,13 @@ extension SharedStateTests {
       #expect(decorator.previewText.string == "first")
       #expect(decorator.cachedPreviewText?.string == "first")
       #expect(decorator.previewText.string == "first")
+      let generation = decorator.textPreviewID
       decorator.item.contents[0].value = Data("second".utf8)
       await withCheckedContinuation { continuation in
         DispatchQueue.main.async { continuation.resume() }
       }
       #expect(decorator.cachedPreviewText == nil)
+      #expect(decorator.textPreviewID != generation)
       #expect(decorator.previewText.string == "second")
     }
 

@@ -8,6 +8,12 @@ struct ShortenedTests {
     #expect("abcdef".shortened(to: 3) == "abc")
   }
 
+  @Test("Nonpositive limits produce an empty string", arguments: [Int.min, -1, 0])
+  func nonpositiveLimit(length: Int) {
+    #expect("abcdef".shortened(to: length).isEmpty)
+    #expect("".shortened(to: length).isEmpty)
+  }
+
   @Test("Shortened is a no-op within the limit", arguments: ["abc", ""])
   func shortenedNoOpWhenWithinLimit(input: String) {
     #expect(input.shortened(to: 3) == input)

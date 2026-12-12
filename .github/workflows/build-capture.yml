@@ -54,12 +54,12 @@ jobs:
 
       - name: Validate update scripts and synthetic feed generation
         run: |
-          for script in script/package_release.sh script/setup_release_signing.sh script/publish_prerelease.sh script/publish_stable.sh script/sign_update_archive.sh; do
+          for script in script/*.sh; do
             bash -n "$script"
           done
           python3 -m unittest discover -s script -p 'test_update_feed.py'
 
-      - name: Run capture regression tests with synthetic images
+      - name: Run all MaccyTests with local fixtures
         shell: bash
         run: |
           set -euo pipefail
@@ -72,24 +72,7 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/MaccyCaptureTests.xcresult" \
             -onlyUsePackageVersionsFromResolvedFile \
             -skipMacroValidation \
-            -only-testing:MaccyTests/AppIdentityTests \
-            -only-testing:MaccyTests/CollectionSurroundingTests \
-            -only-testing:MaccyTests/ExceptionPreprocessorTests \
-            -only-testing:MaccyTests/FloatingPanelTests \
-            -only-testing:MaccyTests/SharedStateTests/PopupLayoutTests \
-            -only-testing:MaccyTests/JSONFormatterTests \
-            -only-testing:MaccyTests/LiquidGlassTests \
-            -only-testing:MaccyTests/SoftwareUpdaterTests \
-            -only-testing:MaccyTests/AppLanguageTests \
-            -only-testing:MaccyTests/PreferencesWindowTests \
-            -only-testing:MaccyTests/ScreenshotCaptureTests \
-            -only-testing:MaccyTests/ScreenshotSelectionTests \
-            -only-testing:MaccyTests/ScreenshotAnnotationTests \
-            -only-testing:MaccyTests/SharedStateTests/ClipboardTests \
-            -only-testing:MaccyTests/SharedStateTests/HistoryItemDecoratorTests \
-            -only-testing:MaccyTests/SharedStateTests/HistoryTests \
-            -only-testing:MaccyTests/SharedStateTests/HistoryItemTests \
-            -only-testing:MaccyTests/SharedStateTests/SearchTests \
+            -only-testing:MaccyTests \
             -parallel-testing-enabled NO \
             CODE_SIGN_IDENTITY=- \
             CODE_SIGN_STYLE=Manual \

@@ -42,6 +42,161 @@ extension SharedStateTests {
       #expect(history.items.toArray() == [second, first])
     }
 
+    @Test("Text editing removes stale representations and preserves local-only replay")
+    func editingPlainText() throws {
+      let record = historyItem("original")
+      record.contents.append(contentsOf: [
+        HistoryItemContent(type: NSPasteboard.PasteboardType.string.rawValue, value: Data("original".utf8)),
+        HistoryItemContent(type: NSPasteboard.PasteboardType.html.rawValue, value: Data("<p>old</p>".utf8)),
+        HistoryItemContent(type: Clipboard.hostOnlyType.rawValue, value: Data())
+      ])
+      record.recognizedText = "old"
+      let row = history.add(record)
+      let previousPreviewID = row.textPreviewID
+      let members = Set([row])
+      try #require(row.previewText.string == "original")
+
+      try history.edit(row, title: row.title, text: "updated")
+
+      #expect(row.title == "updated" && row.item.title == "updated")
+      #expect(row.previewText.string == "updated")
+      #expect(row.textPreviewID != previousPreviewID)
+      #expect(members.contains(row))
+      #expect(row.item.recognizedText == nil)
+      #expect(row.item.isHostOnly)
+      #expect(!row.hasRichText)
+      try assertStorageCounts(items: 1, contents: 2)
+      let copy = history.add(historyItem("updated"))
+      #expect(copy.item.isHostOnly && copy.item.numberOfCopies == 2)
+      try assertStorageCounts(items: 1, contents: 2)
+    }
+
+    @Test("Editing HTML only creates a plain representation without replacing a custom title")
+    func editingRichTextAndAlias() throws {
+      let record = HistoryItem(contents: [
+        HistoryItemContent(type: NSPasteboard.PasteboardType.html.rawValue, value: Data("<p>original</p>".utf8))
+      ])
+      record.title = "alias"
+      let row = history.add(record)
+      try history.edit(row, title: row.title, text: "")
+      #expect(row.title == "alias")
+      #expect(row.item.text == "" && row.previewText.string.isEmpty)
+      try history.edit(row, title: "合成\u{FFFC}标题\u{FFFC}")
+      #expect(row.item.title == "合成标题" && row.title == "合成标题")
+      try assertStorageCounts(items: 1, contents: 1)
+    }
+
+    @Test("Editing a pinned key updates the stored pin order only on success")
+    func editingPin() throws {
+      let row = history.add(historyItem("one"))
+      history.togglePin(row)
+      let other = history.add(historyItem("two"))
+      history.togglePin(other)
+      let taken = try #require(other.item.pin)
+      let available = try #require(history.availablePins.first)
+      let order = Defaults[.pinOrder]
+      #expect(throws: (any Error).self) { try history.edit(row, title: "unexpected", text: "bad", pin: taken) }
+      #expect(row.title == "one" && row.item.text == "one")
+      #expect(Defaults[.pinOrder] == order)
+      try history.edit(row, title: "changed", text: "new", pin: available)
+      #expect(history.pinnedItems == [row, other])
+      #expect(Defaults[.pinOrder].pins == [available, taken])
+      let stored = try ModelContext(Storage.shared.container).fetch(FetchDescriptor<HistoryItem>())
+      #expect(stored.first { $0.pin == available }?.title == "changed")
+    }
+
+    @Test("Edits and symbol preferences refresh the filter without changing aliases or hidden rows incorrectly")
+    func editingDuringSearch() async throws {
+      let mode = Defaults[.searchMode]
+      let symbols = Defaults[.showSpecialSymbols]
+      Defaults[.searchMode] = .exact
+      Defaults[.showSpecialSymbols] = false
+      defer {
+        Defaults[.searchMode] = mode
+        Defaults[.showSpecialSymbols] = symbols
+        history.searchQuery = ""
+        AppState.shared.navigator.select()
+      }
+      let selected = history.add(historyItem("needle"))
+      let hidden = history.add(historyItem("  hidden\n"))
+      history.togglePin(hidden)
+      let named = history.add(historyItem(" alias source"))
+      try history.edit(named, title: "custom")
+      history.searchQuery = "needle"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      try #require(AppState.shared.navigator.selection.first === selected)
+      try history.edit(selected, title: selected.title, text: "changed")
+      await history.waitForSearch()
+      #expect(history.items.isEmpty && selected.attributedTitle == nil)
+      #expect(AppState.shared.navigator.selection.isEmpty)
+      Defaults[.showSpecialSymbols] = true
+      history.updateTitlesForSpecialSymbols()
+      await history.waitForSearch()
+      #expect(hidden.title == "··hidden⏎")
+      #expect(named.title == "custom")
+      try history.edit(hidden, title: "needle alias")
+      await history.waitForSearch()
+      #expect(history.pinnedItems == [hidden])
+    }
+
+    @Test("Selection and paste stack follow replacement, reload and eviction", arguments: [true, false])
+    func liveSelection(pinned: Bool) async throws {
+      let navigator = AppState.shared.navigator
+      defer {
+        history.interruptPasteStack()
+        navigator.select()
+      }
+      let original = history.add(historyItem("original"))
+      if pinned { history.togglePin(original) }
+      let other = history.add(historyItem("other"))
+      navigator.select(item: other)
+      navigator.addToSelection(item: original)
+      history.pasteStack = PasteStack(items: [other, original], modifierFlags: [])
+      let replacement = history.add(historyItem("original"))
+      #expect(navigator.selection.items == [other, replacement])
+      #expect(navigator.leadHistoryItem === replacement)
+      #expect(!original.isSelected && replacement.selectionIndex == 1)
+      #expect(history.pasteStack?.items == [other, replacement])
+      #expect(throws: (any Error).self) { try history.edit(original, title: "obsolete") }
+      #expect(throws: (any Error).self) { try history.deletePersisted([original]) }
+      try await history.load()
+      let live = try #require(history.items.first { $0.item === replacement.item })
+      #expect(navigator.leadHistoryItem === live)
+      #expect(navigator.selection.items == history.pasteStack?.items)
+      Defaults[.size] = 1
+      history.add(historyItem("latest"))
+      #expect(history.pasteStack == nil)
+      #expect(navigator.selection.items == (pinned ? [live] : []))
+      #expect(navigator.leadHistoryItem === (pinned ? live : nil))
+    }
+
+    @Test("Footer navigation cycles to history only in cycle mode")
+    func cycleToFirstResult() throws {
+      let previous = Defaults[.showFooter]
+      Defaults[.showFooter] = true
+      defer { Defaults[.showFooter] = previous }
+      let row = history.add(historyItem("fixture"))
+      let footer = Footer()
+      let navigator = NavigationManager(history: history, footer: footer)
+      let last = try #require(footer.lastVisibleItem)
+      navigator.select(footerItem: last)
+      navigator.highlightNext()
+      #expect(footer.selectedItem === last)
+      navigator.highlightNext(allowCycle: true)
+      #expect(navigator.leadHistoryItem === row && footer.selectedItem == nil)
+    }
+
+    @Test("Out-of-range popup display numbers fall back to the main screen")
+    func invalidPopupScreen() {
+      let previous = Defaults[.popupScreen]
+      defer { Defaults[.popupScreen] = previous }
+      for value in [Int.min, -1, 0, Int.max] {
+        Defaults[.popupScreen] = value
+        #expect(NSScreen.forPopup == NSScreen.main)
+      }
+    }
+
     @Test("Loading trims unpinned items before decoration and retains all pins",
           arguments: Sorter.By.allCases, PinsPosition.allCases)
     func loadLimitedHistory(by: Sorter.By, pinTo: PinsPosition) async throws {
@@ -542,6 +697,22 @@ extension SharedStateTests {
 
       #expect(history.items.toArray() == [modifiedItemDecorator])
       #expect(history.items[0].text == "bar")
+      #expect(modifiedItemDecorator.title == "bar")
+    }
+
+    @Test("Modified copies retain a manual alias and local-only scope")
+    func modifiedLocalCopy() throws {
+      let original = historyItem("earlier")
+      original.contents.append(HistoryItemContent(type: Clipboard.hostOnlyType.rawValue, value: Data()))
+      original.title = "alias"
+      history.add(original)
+      let changed = historyItem("later")
+      changed.contents.append(HistoryItemContent(type: NSPasteboard.PasteboardType.modified.rawValue,
+        value: Data(String(Clipboard.shared.changeCount).utf8)))
+      let current = history.add(changed)
+      #expect(current.title == "alias" && current.item.text == "later")
+      #expect(current.item.isHostOnly)
+      try assertStorageCounts(items: 1, contents: 3)
     }
 
     @Test("Repeated duplicates retain only the live model in the session log")
@@ -1166,7 +1337,8 @@ extension SharedStateTests {
       try assertStorageCounts(items: 1, contents: 1)
     }
 
-    @Test("A failed removal retains the visible row, selection, clipboard and persistent record", arguments: ["delete", "clear", "clearAll"])
+    @Test("A failed change retains the visible row, selection, clipboard and persistent record",
+          arguments: ["delete", "clear", "clearAll", "edit"])
     func clearFailure(operation: String) async throws {
       let original = Storage.shared.container
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1197,8 +1369,11 @@ extension SharedStateTests {
       board.setString("Fixture", forType: .string)
       #expect(throws: (any Error).self) {
         if operation == "delete" { try history.deletePersisted([row]) }
+        else if operation == "edit" { try history.edit(row, title: "changed", pin: history.availablePins.first) }
         else { try history.clearPersisted(includingPinned: operation == "clearAll") }
       }
+      #expect(row.title == "Retained fixture" && row.item.title == row.title)
+      #expect(row.item.pin == nil && Defaults[.pinOrder].pins.isEmpty)
       #expect(history.firstUnpinnedItem === row)
       #expect(AppState.shared.navigator.selection.first === row)
       #expect(board.string(forType: .string) == "Fixture")
@@ -1350,6 +1525,26 @@ extension SharedStateTests {
         Set(history.pinnedItems.filter { $0.item.pin == "" }.map(\.title)) ==
         ["first without shortcut", "second without shortcut"]
       )
+    }
+
+    @Test("Repeated loads preserve every stored item with a shared pin key")
+    func loadWithDuplicatePins() async throws {
+      Defaults[.pinOrder] = PinOrder(pins: ["c", "b"])
+      historyItem("first").pin = "b"
+      historyItem("second").pin = "b"
+      historyItem("third").pin = "c"
+      try Storage.shared.context.save()
+      for _ in 0..<2 {
+        try await history.load()
+        #expect(history.pinnedItems.map(\.item.pin) == ["c", "b", "b"])
+        #expect(Set(history.pinnedItems.map(\.title)) == ["first", "second", "third"])
+      }
+      let row = try #require(history.pinnedItems.last)
+      let available = try #require(history.availablePins.first)
+      try history.edit(row, title: row.title, pin: available)
+      #expect(Defaults[.pinOrder].pins == ["c", "b", available])
+      try await history.load()
+      #expect(history.pinnedItems.map(\.item.pin) == ["c", "b", available])
     }
 
     @Test("Unpinning updates pin order")

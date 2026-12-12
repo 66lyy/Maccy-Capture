@@ -33,7 +33,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private var isStatusItemDisabled: Bool {
-    Defaults[.ignoreEvents] || Defaults[.enabledPasteboardTypes].isEmpty
+    Clipboard.isIgnoring || Defaults[.enabledPasteboardTypes].isEmpty
   }
 
   private var statusItemVisibilityObserver: NSKeyValueObservation?
@@ -130,14 +130,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     updateStatusItemAccessibilityLabel()
 
     Task {
-      for await _ in Defaults.updates(.ignoreEvents) {
-        statusItem.button?.appearsDisabled = isStatusItemDisabled
-        updateStatusItemAccessibilityLabel()
-      }
-    }
-
-    Task {
-      for await _ in Defaults.updates(.enabledPasteboardTypes) {
+      for await _ in Defaults.updates([.ignoreEvents, .ignoreOnlyNextEvent, .enabledPasteboardTypes]) {
         statusItem.button?.appearsDisabled = isStatusItemDisabled
         updateStatusItemAccessibilityLabel()
       }
@@ -278,12 +271,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       .intersection(.deviceIndependentFlagsMask)
 
     if modifierFlags.contains(.option) {
-      Defaults[.ignoreEvents].toggle()
-
-      if modifierFlags.contains(.shift) {
-        Defaults[.ignoreOnlyNextEvent] = Defaults[.ignoreEvents]
-      }
-
+      Clipboard.setIgnoring(!Clipboard.isIgnoring, once: modifierFlags.contains(.shift))
       return
     }
 

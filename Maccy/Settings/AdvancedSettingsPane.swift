@@ -2,11 +2,14 @@ import SwiftUI
 import Defaults
 
 struct AdvancedSettingsPane: View {
+  @Default(.ignoreEvents) private var ignoreEvents
+  @Default(.ignoreOnlyNextEvent) private var ignoreOnlyNextEvent
+
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       PreferencesGroup(title: Text("TurnOff", tableName: "AdvancedSettings"), symbol: "pause.circle") {
         VStack(alignment: .leading) {
-          Defaults.Toggle(key: .ignoreEvents) {
+          Toggle(isOn: Binding(get: { ignoreEvents || ignoreOnlyNextEvent }, set: { Clipboard.setIgnoring($0) })) {
             Text("TurnOff", tableName: "AdvancedSettings")
           }
           Text("TurnOffDescription", tableName: "AdvancedSettings")

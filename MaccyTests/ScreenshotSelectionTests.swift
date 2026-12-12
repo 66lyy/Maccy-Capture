@@ -93,6 +93,27 @@ struct ScreenshotSelectionTests {
     #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
   }
 
+  @Test("Manual stops clear earlier automatic warnings without hiding new warnings or the capture limit",
+        arguments: [ScrollingScreenshotHintState.Warning.tooFast, .lostTrack])
+  func manualStopHintPriority(warning: ScrollingScreenshotHintState.Warning) {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    let warningKey = warning == .tooFast ? "ScreenshotLongSlowScroll" : "ScreenshotLongLostTrack"
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    panel.updateHint(capped: false, warning: warning)
+    #expect(panel.displayedHintKey == warningKey)
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
+    #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
+    #expect(panel.contentView?.layer?.borderWidth == 0)
+    panel.updateHint(capped: false, warning: warning)
+    #expect(panel.displayedHintKey == warningKey)
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    panel.updateHint(capped: true, warning: warning)
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
+    #expect(panel.displayedHintKey == "ScreenshotLongLimit")
+  }
+
   @Test("Automatic capture shows both speed and loss warnings until tracking is confirmed")
   func automaticWarningsStayVisible() {
     let panel = ScrollingScreenshotPanel(beside: .zero,
@@ -155,8 +176,9 @@ struct ScreenshotSelectionTests {
     #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
   }
 
-  @Test("Pointer jitter is tolerated without hiding slow deliberate movement, and restart resets the origin")
-  func automaticPointerTolerance() throws {
+  @Test("Quartz mouse events use a logical-point jitter tolerance at 1x and 2x backing scales",
+        arguments: [CGFloat(1), CGFloat(2)])
+  func automaticPointerTolerance(backingScale: CGFloat) throws {
     var observe: ((NSEvent) -> NSEvent?)?
     var pointer = NSPoint(x: -750, y: 550)
     let monitor = ScrollingScreenshotActivityMonitor(addLocal: { observe = $0; return NSObject() },
@@ -171,9 +193,11 @@ struct ScreenshotSelectionTests {
       panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
     }
     let handle = try #require(observe)
-    let move = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: .zero,
-      modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-      eventNumber: 0, clickCount: 0, pressure: 0))
+    func quartzMove(at point: NSPoint) throws -> NSEvent {
+      let quartz = try #require(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+        mouseCursorPosition: CGPoint(x: point.x, y: point.y), mouseButton: .left))
+      return try #require(NSEvent(cgEvent: quartz))
+    }
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
     let origin = pointer
     // Repeated oscillations stay near the starting point; travelled distance
@@ -181,27 +205,33 @@ struct ScreenshotSelectionTests {
     for _ in 0..<10 {
       for offset in [NSPoint(x: 1, y: 1), NSPoint(x: -2, y: -1), NSPoint(x: 3, y: 4)] {
         pointer = NSPoint(x: origin.x + offset.x, y: origin.y + offset.y)
+        let move = try quartzMove(at: pointer)
         #expect(handle(move) === move)
         #expect(panel.isAutoScrolling && stops == 0)
       }
     }
-    // Tiny steps in one direction must eventually stop: the origin is fixed,
-    // rather than advanced after every small event.
-    for distance in 1...6 {
-      pointer = NSPoint(x: origin.x + CGFloat(distance), y: origin.y)
+    // Quartz reports desktop coordinates in points. Convert physical pixels to
+    // points so the test exercises the same threshold on Retina and 1x screens.
+    for physicalPixels in 1...Int(6 * backingScale) {
+      pointer = NSPoint(x: origin.x + CGFloat(physicalPixels) / backingScale, y: origin.y)
+      let move = try quartzMove(at: pointer)
       #expect(handle(move) === move)
       #expect(panel.isAutoScrolling && stops == 0)
     }
-    pointer.x += 1
-    #expect(handle(move) === move)
+    pointer.x += 1 / backingScale
+    let stopMove = try quartzMove(at: pointer)
+    #expect(handle(stopMove) === stopMove)
     #expect(!panel.isAutoScrolling && stops == 1)
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-    pointer.x += 1
-    #expect(handle(move) === move)
+    let restartedOrigin = pointer
+    pointer.x += 1 / backingScale
+    let tinyMove = try quartzMove(at: pointer)
+    #expect(handle(tinyMove) === tinyMove)
     #expect(panel.isAutoScrolling && stops == 1)
-    pointer.x += 4
-    pointer.y += 5
-    #expect(handle(move) === move)
+    pointer = NSPoint(x: restartedOrigin.x + 12 / backingScale,
+      y: restartedOrigin.y + 10 / backingScale)
+    let deliberateMove = try quartzMove(at: pointer)
+    #expect(handle(deliberateMove) === deliberateMove)
     #expect(!panel.isAutoScrolling && stops == 2)
   }
 
@@ -214,6 +244,7 @@ struct ScreenshotSelectionTests {
     var firstFrameCaptures = 0
     var transitionCaptures = 0
     var advance = false
+    var canStop = false
   }
 
   @Test("Auto-scroll stops safely and exports only continuous page rows",
@@ -232,17 +263,16 @@ struct ScreenshotSelectionTests {
     var capturesDuringMotion = 0
     var local: ((NSEvent) -> NSEvent?)?
     var stopClick: (() -> Void)?
-    var canStop = false
+    let animation = AnimationPhase()
     let monitor = ScrollingScreenshotActivityMonitor(addLocal: { local = $0; return NSObject() },
       addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { handler in
-        guard canStop else { return nil }
+        guard animation.canStop else { return nil }
         stopClick = handler
         return { stopClick = nil }
       })
     var missing: AutoScrollPermission? = .accessibility
     var requests: [AutoScrollPermission] = []
     var hoverFrameCaptured = false
-    let animation = AnimationPhase()
     func frame(at offset: Int, phase: Int = 0) -> [UInt8] {
       var bytes = Array(page[(offset * width * 4)..<((offset + height) * width * 4)])
       if phase > 0 {
@@ -329,7 +359,7 @@ struct ScreenshotSelectionTests {
     missing = nil
     panel.onAutoScroll?(up ? .up : .down)
     #expect(!panel.isAutoScrolling && steps == 0)
-    canStop = true
+    animation.canStop = true
     panel.onAutoScroll?(up ? .up : .down)
     #expect(panel.isAutoScrolling && window.ignoresMouseEvents && panel.ignoresMouseEvents && steps == 0)
     if content == .animation {
@@ -1926,6 +1956,35 @@ struct ScreenshotSelectionTests {
     #expect(controller.windows.count == 2)
     controller.cancel()
     #expect(try await task.value == nil)
+  }
+
+  @Test("Cancelling during freeze never presents stale windows or clears a later selection")
+  func cancelDuringFreeze() async throws {
+    let (waiting, signal) = AsyncStream.makeStream(of: CheckedContinuation<Void, Never>.self)
+    var freezes = 0
+    var presentations = 0
+    let controller = ScreenshotSelectionController(
+      displays: { [Self.displays[0]] }, presentWindow: { _, _ in presentations += 1 },
+      freezeDisplays: { _ in
+        freezes += 1
+        if freezes == 1 { await withCheckedContinuation { _ = signal.yield($0) } }
+        return []
+      }, listWindows: { [] }
+    )
+    defer { controller.cancel() }
+    let first = Task { try await controller.select(pinImmediately: false, timeout: .seconds(2)) }
+    var iterator = waiting.makeAsyncIterator()
+    let resume = try #require(await iterator.next())
+    controller.cancel()
+    let next = Task { try await controller.select(pinImmediately: false, timeout: .seconds(2)) }
+    do {
+      defer { resume.resume() }
+      try await waitForSelection(controller)
+    }
+    #expect(try await first.value == nil)
+    #expect(controller.isSelecting && presentations == 1)
+    controller.cancel()
+    #expect(try await next.value == nil)
   }
 
   @Test("Timeout and task cancellation release all selection windows", arguments: [false, true])

@@ -1,5 +1,6 @@
 extension String {
   func shortened(to maxLength: Int) -> String {
+    guard maxLength > 0 else { return "" }
     guard let end = index(startIndex, offsetBy: maxLength, limitedBy: endIndex), end != endIndex else {
       return self
     }

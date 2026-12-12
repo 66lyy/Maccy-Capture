@@ -10,6 +10,33 @@ struct FloatingPanelTests {
     var count = 1
   }
 
+  @Test("Background changes do not animate a hidden panel, but visible panels still resize")
+  func resizeOnlyWhenVisible() async throws {
+    try #require(AppDelegate.isTesting)
+    let originalSize = Defaults[.windowSize]
+    defer { Defaults[.windowSize] = originalSize }
+    let panel = FloatingPanel(contentRect: NSRect(x: 100, y: 200, width: 450, height: 210), onClose: {}) {
+      EmptyView()
+    }
+    panel.isReleasedWhenClosed = false
+    defer { panel.close() }
+    let original = panel.frame
+    let target = original.height + 50
+    try #require(!panel.isVisible)
+    panel.verticallyResize(to: target)
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(panel.frame == original)
+    panel.orderBack(nil)
+    let top = panel.frame.maxY
+    panel.verticallyResize(to: target)
+    let deadline = ContinuousClock.now + .seconds(2)
+    while panel.frame.height != target && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(panel.frame.height == target)
+    #expect(panel.frame.maxY == top)
+  }
+
   @Test("Changing scroll content cannot resize the clipboard panel during layout")
   func panelOwnsWindowSize() async throws {
     try #require(AppDelegate.isTesting)
@@ -91,7 +118,10 @@ extension SharedStateTests {
       }
       delegate.panel = panel
       panel.isReleasedWhenClosed = false
-      defer { panel.close() }
+      defer {
+        panel.close()
+        panel.contentView = nil
+      }
       appState.preview.contentWidth = 330
       appState.preview.slideoutWidth = 200
       appState.preview.state = .open

@@ -114,6 +114,18 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     }
   }
 
+  func reconcileSelection(_ resolve: (HistoryItemDecorator) -> HistoryItemDecorator?) {
+    let current = selection.items.compactMap(resolve)
+    guard current != selection.items else { return }
+    let previousLead = leadHistoryItem
+    selection = Selection(items: current)
+    if let previousLead {
+      leadHistoryItem = resolve(previousLead) ?? current.last
+      if scrollTarget == previousLead.id { scrollTarget = leadHistoryItem?.id }
+    }
+    if current.isEmpty { isManualMultiSelect = false }
+  }
+
   func addToSelection(item: HistoryItemDecorator) {
     var newSelectionState = selection
     var newLeadItem = leadHistoryItem
@@ -278,11 +290,12 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     } else if let footerItem = footer.firstVisibleItem(where: { $0.id == lead }) {
       if let nextItem = footer.visibleItem(after: footerItem) {
         selectFromKeyboardNavigation(footerItem: nextItem)
-      } else if let nextItem = footer.firstVisibleItem {
-        selectFromKeyboardNavigation(footerItem: nextItem)
       } else if allowCycle {
-        // End of footer; cycle to the beginning
-        highlightFirst()
+        if let first = history.firstVisibleItem {
+          selectFromKeyboardNavigation(item: first)
+        } else {
+          selectFromKeyboardNavigation(footerItem: footer.firstVisibleItem)
+        }
       }
     }
   }

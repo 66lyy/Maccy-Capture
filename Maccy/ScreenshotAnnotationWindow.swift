@@ -183,7 +183,11 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
     canvas.mosaicSize = mosaicSize
     canvas.magnifierZoom = magnifierZoom
     contentView?.addSubview(canvas, positioned: .below, relativeTo: annotationToolbar)
-    canvas.onChange = { [weak self] in self?.refreshHistoryButtons() }
+    canvas.onChange = { [weak self] in
+      guard let self else { return }
+      if recognitionTask != nil || recognitionResults != nil { clearRecognition() }
+      refreshHistoryButtons()
+    }
     canvas.onCancel = { [weak self] in self?.cancelOperation(nil) }
     canvas.onBeginMark = { [weak self] in self?.clearRecognition() }
     initialFirstResponder = canvas

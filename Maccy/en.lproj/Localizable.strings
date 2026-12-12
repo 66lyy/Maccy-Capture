@@ -25,5 +25,6 @@
 "toolbar_remove_paste_stack_action" = "Stop paste stack";
 "history_clear_failed" = "Couldn’t clear clipboard history. Your items have been kept.";
 "history_delete_failed" = "Couldn’t delete the selected items. Your items have been kept.";
+"history_edit_failed" = "Couldn’t save your changes. The item may have changed or the selected key may be in use.";
 "check_for_updates" = "Check for Updates";
 "check_for_updates_tooltip" = "Check for a new version of the application.";

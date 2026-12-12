@@ -45,6 +45,31 @@ static NSString *SafeTitle(NSString *title) {
   return @"[redacted]";
 }
 
+static NSString *SanitizeDiagnosticText(NSString *text) {
+  static NSRegularExpression *fileURLs;
+  static NSRegularExpression *homeDirectory;
+  static NSRegularExpression *absolutePaths;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    fileURLs = [NSRegularExpression regularExpressionWithPattern:@"file://[^\\s)\\]]+"
+      options:NSRegularExpressionCaseInsensitive error:NULL];
+    NSString *home = NSHomeDirectory();
+    if (home.length > 1) {
+      NSString *pattern = [NSString stringWithFormat:@"(?<![\\w.~-])%@(?=/|[\\s)\\]]|$)",
+        [NSRegularExpression escapedPatternForString:home]];
+      homeDirectory = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];
+    }
+    absolutePaths = [NSRegularExpression regularExpressionWithPattern:@"(?<![\\w.~-])/(?!System/|usr/)[^\\s)\\]]+"
+      options:0 error:NULL];
+  });
+
+  NSMutableString *safe = [text mutableCopy];
+  [fileURLs replaceMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"[file URL]"];
+  [homeDirectory replaceMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"~"];
+  [absolutePaths replaceMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"[path]"];
+  return safe;
+}
+
 NSString *ExceptionDiagnosticText(NSException *exception, NSArray<NSString *> *stack) {
   NSArray<NSWindow *> *windows = NSThread.isMainThread ? NSApp.windows : nil;
   NSString *reason = exception.reason == nil ? @"(none)" : @"[redacted outside window layout]";
@@ -56,20 +81,17 @@ NSString *ExceptionDiagnosticText(NSException *exception, NSArray<NSString *> *s
         reason = [reason stringByReplacingOccurrencesOfString:title withString:@"[redacted]"];
       }
     }
-    NSString *home = NSHomeDirectory();
-    if (home.length > 0) reason = [reason stringByReplacingOccurrencesOfString:home withString:@"~"];
+    reason = SanitizeDiagnosticText(reason);
   }
 
   NSBundle *bundle = NSBundle.mainBundle;
   NSMutableString *report = [NSMutableString stringWithFormat:
-    @"Timestamp: %@\nApp: %@ (%@)\nmacOS: %@\nException: %@\nReason: %@\nUser info keys:",
+    @"Timestamp: %@\nApp: %@ (%@)\nmacOS: %@\nException: %@\nReason: %@\nUser info:",
     [[NSISO8601DateFormatter new] stringFromDate:NSDate.date],
     [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"(unknown)",
     [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"(unknown)",
-    NSProcessInfo.processInfo.operatingSystemVersionString, exception.name, reason];
-  for (id key in exception.userInfo) {
-    if ([key isKindOfClass:NSString.class]) [report appendFormat:@"\n  %@", key];
-  }
+    NSProcessInfo.processInfo.operatingSystemVersionString, SanitizeDiagnosticText(exception.name), reason];
+  [report appendFormat:@" %@\n", exception.userInfo.count > 0 ? @"[redacted]" : @"(none)"];
   [report appendString:@"\nWindows:\n"];
   if (windows == nil) [report appendString:@"  (unavailable off the main thread)\n"];
   for (NSWindow *window in windows) {
@@ -79,7 +101,7 @@ NSString *ExceptionDiagnosticText(NSException *exception, NSArray<NSString *> *s
       window.contentView ? NSStringFromClass(window.contentView.class) : @"(none)"];
   }
   [report appendString:@"Call stack:\n"];
-  for (NSString *frame in stack) [report appendFormat:@"  %@\n", frame];
+  for (NSString *frame in stack) [report appendFormat:@"  %@\n", SanitizeDiagnosticText(frame)];
   return report;
 }
 

@@ -149,7 +149,7 @@ struct ScreenshotCaptureTests {
 
   @Test("A stationary page does not lose tracking when its scrollbar appears or fades",
         arguments: [false, true])
-  func scrollingStationaryScrollbar(initiallyVisible: Bool) throws {
+  func scrollingStationaryScrollbar(initiallyVisible: Bool) async throws {
     let width = 800, frameHeight = 600, stride = width * 4
     let page = scrollingTextContent(width: width, height: 900)
     func frame(_ offset: Int, shade: UInt8?) -> [UInt8] {
@@ -166,6 +166,20 @@ struct ScreenshotCaptureTests {
     }
     var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight, maximumPixels: width * 2000)
     stitcher.append(rgba: frame(0, shade: initiallyVisible ? 100 : nil))
+    let processor = ScrollingScreenshotProcessor()
+    let first = try #require(stitcher.image)
+    let initial = try await processor.append(first, refreshPreview: true, maximumPixels: width * 2000)
+    var faded = ScrollingScreenshotStitcher(width: width, height: frameHeight, maximumPixels: width * 2000)
+    faded.append(rgba: frame(0, shade: 160))
+    let second = try #require(faded.image)
+    let deferred = try await processor.append(second, refreshPreview: false, maximumPixels: width * 2000)
+    #expect(deferred.thumbnail == nil && deferred.width < initial.width)
+    let refreshed = try await processor.append(second, refreshPreview: true, maximumPixels: width * 2000)
+    #expect(refreshed.appendResult == .unchanged)
+    let thumbnail = try #require(refreshed.thumbnail)
+    #expect(thumbnail.width < (initial.thumbnail?.width ?? 0))
+    let outputWidth = try await processor.export()?.image.width
+    #expect(outputWidth == refreshed.width)
     let saved = stitcher.pixels
     for shade: UInt8? in [160, 200, nil, 100, nil] {
       #expect({ !stitcher.append(rgba: frame(0, shade: shade)) }())
@@ -553,7 +567,7 @@ struct ScreenshotCaptureTests {
     #expect(accepted)
     #expect(stitcher.height == 800 + step)
     var reference = ScrollingScreenshotStitcher(width: 800, height: 800, maximumPixels: 800 * 4000)
-    reference.append(nearby)
+    #expect({ reference.append(nearby) }())
     let expected = original + reference.pixels.suffix(step * 800 * 4)
     #expect({ stitcher.pixels == expected }())
   }
@@ -1218,7 +1232,7 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.isTracking && stitcher.pixels == expected)
   }
 
-  @Test("Retry after even one unconfirmed frame cannot extend a stale canvas")
+  @Test("A retry after one rejected frame requires the last accepted overlap before continuing")
   func scrollingRetryAfterTransientLoss() {
     var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 200)
     stitcher.append(rgba: scrollingFrame(40))
@@ -1227,13 +1241,32 @@ struct ScreenshotCaptureTests {
     stitcher.append(rgba: scrollingFrame(120), awaitingScrollSettlement: true)
     #expect(!stitcher.isLost && !stitcher.isTracking)
     stitcher.prepareForAutoScroll()
-    #expect(stitcher.isLost)
-    stitcher.append(rgba: scrollingFrame(48), awaitingScrollSettlement: true)
-    #expect(!stitcher.isTracking && stitcher.pixels == saved)
-    stitcher.append(rgba: scrollingFrame(44), awaitingScrollSettlement: true)
-    #expect(stitcher.isTracking && stitcher.pixels == saved)
+    #expect(!stitcher.isLost && !stitcher.isTracking)
     stitcher.append(rgba: scrollingFrame(48), awaitingScrollSettlement: true)
     #expect(stitcher.isTracking && stitcher.pixels == saved + scrollingFrame(48).suffix(4 * 32))
+  }
+
+  @Test("Automatic scrolling exposes a warning on the first unmatched frame and clears it after a verified join")
+  func scrollingAutomaticMismatchWarning() async throws {
+    func frame(_ start: Int) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 100)
+      source.append(rgba: scrollingFrame(start))
+      return try #require(source.image)
+    }
+    let processor = ScrollingScreenshotProcessor()
+    _ = try await processor.append(frame(12), refreshPreview: true, maximumPixels: 8 * 100)
+
+    let mismatch = try await processor.append(frame(29), refreshPreview: false,
+      maximumPixels: 8 * 100, automaticScroll: true)
+    #expect(mismatch.appendResult == .unmatched)
+    #expect(!mismatch.isTracking && mismatch.warning == .lostTrack)
+    #expect(mismatch.height == 24)
+
+    let verified = try await processor.append(frame(18), refreshPreview: false,
+      maximumPixels: 8 * 100, automaticScroll: true)
+    #expect(verified.appendResult == .appended)
+    #expect(verified.isTracking && verified.warning == .normal)
+    #expect(verified.height == 30)
   }
 
   @Test("One flickering frame during automatic scrolling recovers without retry or missing rows",
@@ -1300,6 +1333,22 @@ struct ScreenshotCaptureTests {
     let resumed = try await processor.append(frame(20), refreshPreview: false, maximumPixels: 8 * 100)
     #expect(resumed.appendResult == .appended)
     #expect(resumed.height == 32)
+  }
+
+  @Test("Reusing a processor after export starts with an empty hint history")
+  func scrollingExportClearsWarning() async throws {
+    func frame(_ start: Int) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 800)
+      source.append(rgba: scrollingFrame(start))
+      return try #require(source.image)
+    }
+    let processor = ScrollingScreenshotProcessor()
+    _ = try await processor.append(frame(0), refreshPreview: false, maximumPixels: 800)
+    let fast = try await processor.append(frame(15), refreshPreview: false, maximumPixels: 800)
+    try #require(fast.warning == .tooFast)
+    _ = try await processor.export()
+    let fresh = try await processor.append(frame(0), refreshPreview: true, maximumPixels: 800)
+    #expect(fresh.warning == .normal && fresh.height == 24)
   }
 
   @Test("Auto-scroll preserves a lost single-frame baseline until its saved anchor is recovered",
@@ -2653,13 +2702,13 @@ struct ScreenshotCaptureTests {
     let controller = ScreenshotCapture()
     let (first, second) = try stackTwoPins(using: controller)
     defer { second.close(); first.close() }
-    weak var stack = second.thumbnailStack
-    try #require(stack != nil && first.thumbnailStack === stack)
+    let stack = { [weak stack = second.thumbnailStack] in stack }
+    try #require(stack() != nil && first.thumbnailStack === stack())
 
     if expand { second.restoreFromThumbnail() } else { second.close() }
 
     #expect(first.isVisible && first.thumbnailStack == nil)
-    #expect(stack == nil)
+    #expect(stack() == nil)
     withExtendedLifetime(controller) {}
   }
 
@@ -2667,21 +2716,23 @@ struct ScreenshotCaptureTests {
   func disconnectedThumbnailStackIsReleased() throws {
     let screen = try #require(NSScreen.main)
     let displayNumber = try #require(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
-    var connectedDisplayIDs: Set<CGDirectDisplayID> = [displayNumber.uint32Value]
-    let controller = ScreenshotCapture(connectedDisplayIDs: { connectedDisplayIDs })
+    @MainActor final class Displays { var connected: Set<CGDirectDisplayID> = [] }
+    let displays = Displays()
+    displays.connected = [displayNumber.uint32Value]
+    let controller = ScreenshotCapture(connectedDisplayIDs: { displays.connected })
     let (first, second) = try stackTwoPins(using: controller)
     defer { second.close(); first.close() }
-    weak var stack = second.thumbnailStack
-    try #require(stack != nil && first.thumbnailStack === stack)
+    let stack = { [weak stack = second.thumbnailStack] in stack }
+    try #require(stack() != nil && first.thumbnailStack === stack())
     let expandedFrames = [first.editingFrame, second.editingFrame]
 
     NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
-    #expect(stack != nil && !first.isVisible && second.isVisible)
+    #expect(stack() != nil && !first.isVisible && second.isVisible)
 
-    connectedDisplayIDs = [displayNumber.uint32Value ^ 1]
+    displays.connected = [displayNumber.uint32Value ^ 1]
     NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
 
-    #expect(stack == nil)
+    #expect(stack() == nil)
     #expect(first.isVisible && second.isVisible)
     #expect(first.thumbnailStack == nil && second.thumbnailStack == nil)
     #expect([first.frame, second.frame] == expandedFrames)

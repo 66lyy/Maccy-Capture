@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/release_common.sh"
 : "${GH_REPO:?GH_REPO must identify the destination repository}"
 : "${MACCY_DEFAULT_BRANCH:?MACCY_DEFAULT_BRANCH must identify the default branch}"
 : "${MACCY_RELEASE_TAG:?MACCY_RELEASE_TAG must name the stable release tag}"
@@ -18,25 +19,39 @@ if [[ ! "$MACCY_RELEASE_TAG" =~ ^maccy-capture-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; th
   exit 2
 fi
 VERSION="${BASH_REMATCH[1]}"
+RELEASE_TAG="$MACCY_RELEASE_TAG"
 NOTES="$SCRIPT_DIR/../docs/releases/$VERSION.md"
 if [[ ! -s "$NOTES" ]]; then
   echo "Missing release notes docs/releases/$VERSION.md." >&2
   exit 2
 fi
-if gh api "repos/$GH_REPO/releases/tags/$MACCY_RELEASE_TAG" >/dev/null 2>&1; then
-  echo "A release for $MACCY_RELEASE_TAG already exists." >&2
-  exit 2
-fi
+resolve_tag() {
+  local response
+  if response="$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" --jq .sha 2>&1)"; then
+    if [[ "$response" =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$response"; return 0; fi
+  elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" &&
+    ( "$response" == *"HTTP 404"* || "$response" == *"HTTP 422"* ) ]]; then
+    if ! response="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" 2>&1)" && [[ "$response" == *"HTTP 404"* ]]; then
+      return 0
+    fi
+  fi
+  echo "Could not resolve the release tag $RELEASE_TAG." >&2
+  return 2
+}
 
 # Only a manual run may tag the default branch head.
-if SHA="$(gh api "repos/$GH_REPO/commits/tags/$MACCY_RELEASE_TAG" --jq .sha 2>/dev/null)"; then
-  TARGET=(--verify-tag)
-elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-  SHA="$(gh api "repos/$GH_REPO/commits/heads/$MACCY_DEFAULT_BRANCH" --jq .sha)"
-  TARGET=(--target "$SHA")
+TAG_SHA="$(resolve_tag)"
+SHA="$TAG_SHA"
+if [[ -n "$SHA" ]]; then
+  TARGET=(--verify-tag --target "$SHA")
 else
-  echo "Could not resolve the release tag $MACCY_RELEASE_TAG." >&2
-  exit 2
+  find_release
+  if [[ -n "$RELEASE_API" ]]; then
+    SHA="$(jq -er '.target_commitish' <<< "$RELEASE")"
+  else
+    SHA="$(gh api "repos/$GH_REPO/commits/heads/$MACCY_DEFAULT_BRANCH" --jq .sha)"
+  fi
+  TARGET=(--target "$SHA")
 fi
 if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Could not resolve the release commit." >&2
@@ -89,9 +104,6 @@ for ((attempt = 1; ; attempt++)); do
   sleep 30
 done
 cd "$DIST_DIR"
-sha256sum --check SHA256SUMS.txt
-grep -Fxq "Source revision: $SHA" BUILD-INFO.txt
-grep -Fxq "Version: $VERSION" BUILD-INFO.txt
 shopt -s nullglob
 ZIPS=(Maccy-Capture-"$VERSION"-*-"${SHA:0:12}"-universal.zip)
 DMGS=(Maccy-Capture-"$VERSION"-*-"${SHA:0:12}"-universal.dmg)
@@ -101,24 +113,18 @@ if [[ "${#ZIPS[@]}" -ne 1 || "${#DMGS[@]}" -ne 1 ]]; then
 fi
 ZIP="${ZIPS[0]}"
 DMG="${DMGS[0]}"
-if [[ "$(jq -r .sourceRevision UPDATE-METADATA.json)" != "$SHA" ||
-  "$(jq -r .filename UPDATE-METADATA.json)" != "$ZIP" ]]; then
-  echo "Update metadata does not match the archive." >&2
+check_release_files "$ZIP" "$DMG" "$VERSION"
+find_release
+if [[ -z "$RELEASE_API" ]]; then
+  gh release create "$RELEASE_TAG" --draft "${TARGET[@]}" --title "Maccy Capture $VERSION" \
+    --notes-file "$NOTES"
+  find_release
+fi
+upload_release_assets "$ZIP" "$DMG"
+CURRENT_TAG_SHA="$(resolve_tag)"
+if [[ "$CURRENT_TAG_SHA" != "$SHA" && ( -n "$TAG_SHA" || -n "$CURRENT_TAG_SHA" ) ]]; then
+  echo "The release tag changed during publication; not publishing." >&2
   exit 2
 fi
-
-gh release create "$MACCY_RELEASE_TAG" --draft "${TARGET[@]}" --title "Maccy Capture $VERSION" \
-  --notes-file "$NOTES" "$ZIP" "$DMG" BUILD-INFO.txt UPDATE-METADATA.json
-ASSET_ID="$(gh release view "$MACCY_RELEASE_TAG" --json assets \
-  --jq ".assets[] | select(.name == \"$ZIP\") | .apiUrl" | sed 's#.*/##')"
-if [[ ! "$ASSET_ID" =~ ^[0-9]+$ ]]; then
-  echo "Could not resolve the uploaded update archive." >&2
-  exit 2
-fi
-python3 "$SCRIPT_DIR/generate_update_feed.py" appcast \
-  --metadata UPDATE-METADATA.json --repository "$GH_REPO" \
-  --asset-id "$ASSET_ID" --archive "$ZIP" --output capture-appcast.xml
-sha256sum "$ZIP" "$DMG" BUILD-INFO.txt UPDATE-METADATA.json capture-appcast.xml > SHA256SUMS.txt
-gh release upload "$MACCY_RELEASE_TAG" capture-appcast.xml SHA256SUMS.txt
-gh release edit "$MACCY_RELEASE_TAG" --draft=false --latest
-gh release view "$MACCY_RELEASE_TAG" --json url --jq .url
+gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+gh release view "$RELEASE_TAG" --json url --jq .url

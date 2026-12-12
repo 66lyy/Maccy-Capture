@@ -43,8 +43,9 @@ macOS 26 及更新版本使用原生液态玻璃，旧版系统使用磨砂材�
 可用滚轮或触控板滚动底下应用的内容。独立玻璃面板显示拼接缩略图和像素尺寸，Enter / ⌘C 复制、
 P 贴屏、Esc / ⌘W 取消。可以从页面中间开始，上下滚动都能接图，滚回已截区域不会重复拼接。
 也可把选区中心放在要滚动的内容上，点「自动向上」或「自动向下」。若尚未授权，可先复制要保留的长图。「打开系统设置」会结束此次截图，避免把设置窗口截进去。在「辅助功能」中允许 Maccy Capture 后，回到原页面重新截图。手动滚动不需要此权限。
-自动滚动开始时会把指针移到选区中心，每次小步滚动后，拼接成功才会继续；
-点击屏幕即可停止并保留长图，到达边缘或匹配失败也会自动停下。抓取时排除全部截图控件；不变、空白或
+自动滚动以选区中心为目标，不移动鼠标指针。每次小步滚动后，确认拼接成功才会继续。
+点击、手动滚动、拖动或将指针移出起点 6 点范围即可停止并保留长图；到达边缘或持续无法匹配时也会停止。
+抓取时排除全部截图控件；不变、空白或
 无法可靠匹配的帧不会延长图片，固定页眉和页脚只保留一次。进入长截图后停止普通选区的超时计时，
 显示器布局变化仍会取消；达到一亿像素上限时停止抓取，仍可复制或贴屏。
 
@@ -120,8 +121,8 @@ bash script/setup_local_signing.sh
 `.gitignore` 或 `.gitattributes` 时不触发构建；混合代码改动仍会构建。
 稳定版标签推送与手动触发不受此文档过滤影响。
 
-流水线在 GitHub 托管的 `macos-26` 运行器上使用 Xcode 26.6，先运行本文列出的六组回归测试，
-只使用生成图片和模拟输入，不读取开发者机器上的桌面、剪贴板、历史或钥匙串。
+流水线在 GitHub 托管的 `macos-26` 运行器上使用 Xcode 26.6，运行完整的 `MaccyTests`，不运行 `MaccyUITests`。
+测试使用生成的图片、模拟输入、独立的剪贴板与历史库，以及本地 WebKit 网页。
 Apple Swift 6.3.3 的 Release 优化器在优化编译器自动生成的 `FloatingPanel` 析构函数时，
 会在 `EarlyPerfInliner` 阶段崩溃，`arm64` 与 `x86_64` 均受影响。
 显式定义空的 `FloatingPanel` 析构函数并标记为 `@_optimize(none)` 可规避此问题，
@@ -143,8 +144,11 @@ ZIP、DMG 及应用自身均保留上游原始 `LICENSE`、
 
 成功运行的 Artifacts 保留 14 天，失败诊断保留 7 天。
 主分支每次成功构建后都会在 Releases 中发布独立测试版，
-附带 ZIP、DMG、`SHA256SUMS.txt`、`BUILD-INFO.txt` 及更新元数据；
+附带 ZIP、DMG、`SHA256SUMS.txt`、`BUILD-INFO.txt` 及更新元数据。
+创建草稿或上传文件前，测试版和稳定版都会检查更新元数据中的签名格式与 ZIP 摘要，
+并校验清单是否完整覆盖 ZIP、DMG、构建信息和更新元数据。
 新包、支持文件及 `capture-appcast.xml` 上传完成前，Release 保持草稿状态。
+上传中断后，用同一批构建产物重跑发布任务即可继续匹配的草稿。校验值一致的附件会跳过，未完成的附件会重新上传，不会覆盖已发布的版本。
 发布稳定版时，先提交对应的应用版本与 `docs/releases/版本号.md`，等默认分支的推送构建成功后，
 在同一个提交上推送 `maccy-capture-v主版本.次版本.补丁版本` 标签。
 **Publish stable release** 会验证该提交并复用已签名的 ZIP 和 DMG，不会重新打包。
@@ -192,19 +196,18 @@ bash script/package_release.sh
 ## 本仓库更新
 
 `SoftwareUpdater` 使用应用生命周期内唯一的 Sparkle 实例，在正常启动后开启。
-自动检查由本机偏好控制，仅在启动时执行一次，仍可手动检查。
+开启自动检查后，应用会在启动时、打开该设置时及此后约每 24 小时检查一次，仍可手动检查。
 检查时以匿名请求解析所选渠道：稳定版（默认）只接受 GitHub Latest Release 接口返回的已发布版本标签，
-测试版从 API 返回的十个版本中选择发布时间最新且附件完整的稳定版或按构建发布的预发布版本。
+测试版从仓库公开的 Atom 订阅中，按更新时间选择最新且附件完整的稳定版或按构建发布的预发布版本。
 切换渠道不会降级现有应用。
-每次确认 `capture-appcast.xml` 附件存在后，从公开下载地址读取。
-附件 ID 随发布替换而变化，并作为下载地址参数，避免复用旧版的缓存重定向。
-Sparkle 请求 RSS 时，GitHub 附件 API 可能返回附件元数据 JSON，而不是文件内容。
-后台检查会避开正在进行的截图与标注，不并发叠加检查。
+每次读取对应标签的 `UPDATE-METADATA.json` 并确认 `capture-appcast.xml` 存在后，Sparkle 从该标签的公开下载地址读取更新源。
+更新器核对归档大小，并将本仓库的附件 ID 地址转换为由标签和元数据确定的 ZIP 下载地址。
+后台检查遇到截图或标注时会延后重试，不并发叠加检查。
 关闭 Sparkle 自身独立定时器及退出时静默安装；用户确认安装后重启当前这份应用并立即生效，
 不按名称查找原版。更新重启与原有内部重启一样，不执行「退出时清空历史」。
 临时贴图和未保存标注不会跨重启保留，请先保存。
 
-发布发现请求拒绝重定向；Sparkle 只允许安装本次仓库发布返回的精确附件 URL 和大小。
+版本发现只读取 Latest 的跳转目标，不跟随跳转。元数据和更新源检查仅允许跳转至 GitHub 的发布附件 CDN。
 禁用外部发行说明和系统概况上报。
 发布不可用、附件不匹配或验签失败时，不替换现有应用。
 
@@ -233,12 +236,7 @@ Maccy Capture 只使用 Release 附件中的 `capture-appcast.xml`，应用包�
 ```sh
 xcodebuild -project Maccy.xcodeproj -scheme Maccy -configuration Debug \
   -destination 'platform=macOS' -derivedDataPath /private/tmp/MaccyCaptureAgentTests \
-  -only-testing:MaccyTests/AppIdentityTests \
-  -only-testing:MaccyTests/SoftwareUpdaterTests \
-  -only-testing:MaccyTests/AppLanguageTests \
-  -only-testing:MaccyTests/ScreenshotCaptureTests \
-  -only-testing:MaccyTests/ScreenshotAnnotationTests \
-  -only-testing:MaccyTests/ScreenshotSelectionTests -parallel-testing-enabled NO \
+  -only-testing:MaccyTests -parallel-testing-enabled NO \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGNING_ALLOWED=YES \
   ENABLE_HARDENED_RUNTIME=NO test
 ```
@@ -250,7 +248,8 @@ xcodebuild -project Maccy.xcodeproj -scheme Maccy -configuration Debug \
 自然滚动方向、缩放中心、比例、大小上限、负坐标与极端长宽比、惯性与无效输入过滤；
 不展示测试窗口、不调用全局输入事件、不读取桌面内容。真实触控板手感仍需手动确认。
 预览测试覆盖默认 2 秒收起、实际图片绑定、图钉回调、非激活窗口及多显示器边界。
-选区测试使用虚拟显示器和不展示窗口的注入回调，覆盖选区移动及缩放、坐标转换、进入原位标注、
+滚动测试打开本地 WebKit 窗口，只向网页视图发送滚动事件，并将导出的 PNG 与独立渲染的页面逐行比较。
+选区测试使用虚拟显示器和注入回调，覆盖选区移动及缩放、坐标转换、进入原位标注、
 松手贴屏、键盘动作、空选区、重复触发、取消、超时及屏幕变化清理，不读取桌面内容。
 身份与权限测试使用模拟授权回调和独立的虚拟偏好域，覆盖请求去重、重入保护、外部授权生效、
 设置迁移、独立应用标识、禁用官方更新和完整路径重启参数。
@@ -289,7 +288,7 @@ Esc 取消当前输入或拖动；拖动完成后可撤销或重做。
 渲染直接使用原始 CGImage 像素尺寸，PNG 为重新生成的平面位图，不附带原图或可移除的遮盖图层。
 实心遮盖用所选颜色不透明填充并对齐整像素，在其他标注之后绘制，不能通过颜色透明度或后加文字漏出底图。
 文字识别通过 Vision 在本机识别当前**合成图**，支持英文和系统可用的中文模型，
-包括已应用的遮盖。较窄的选区会仅为 OCR 补上接近背景色的留边并放大，不改变实际截图，
+包括已应用的遮盖；贴图已裁剪时只识别保留区域。较窄的选区会仅为 OCR 补上接近背景色的留边并放大，不改变实际截图，
 也不会补回选区外的笔画；框选时应尽量保留完整文字。首轮没识别到时，会尝试放大图像并关闭语言纠错后重试。
 结果在工具条旁的可滚动卡片中展示，可选中一段文字复制，也可点击「复制全部文字」，不会自动写入剪贴板。
 这不是自动脱敏，不上传图片或识别结果，也不调用云端识别或训练服务。

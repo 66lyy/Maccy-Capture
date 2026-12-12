@@ -11,41 +11,80 @@ SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", SPARKLE)
 
 
+def archive_digest(archive):
+    digest = hashlib.sha256()
+    with archive.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validate_metadata(metadata, archive):
+    revision = metadata["sourceRevision"]
+    version = metadata["version"]
+    short_version = metadata["shortVersion"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Expected a complete source revision")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+        raise ValueError("Expected a numeric build version")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", short_version):
+        raise ValueError("Expected a numeric release version")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", metadata["minimumSystemVersion"]):
+        raise ValueError("Expected a numeric minimum system version")
+    expected = f"Maccy-Capture-{short_version}-build{version}-{revision[:12]}-universal.zip"
+    if metadata["filename"] != expected or archive.name != expected:
+        raise ValueError("Archive name does not match the release, build and source revision")
+    if type(metadata["length"]) is not int or not 0 < metadata["length"] == archive.stat().st_size:
+        raise ValueError("Update archive length mismatch")
+    if len(base64.b64decode(metadata["signature"], validate=True)) != 64:
+        raise ValueError("Expected an Ed25519 signature")
+
+
 def create_metadata(archive, app, signature, revision):
     with (app / "Contents" / "Info.plist").open("rb") as source:
         info = plistlib.load(source)
     if info["CFBundleIdentifier"] != "local.maccy.capture":
         raise ValueError("Unexpected application identifier")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("Expected a complete source revision")
-    if not archive.name.endswith(f"-{revision[:12]}-universal.zip"):
-        raise ValueError("Archive does not belong to this source revision")
-    if len(base64.b64decode(signature, validate=True)) != 64:
-        raise ValueError("Expected an Ed25519 signature")
-    version = info["CFBundleVersion"]
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
-        raise ValueError("Expected a numeric build version")
-    return {
-        "version": version,
+    metadata = {
+        "version": info["CFBundleVersion"],
         "shortVersion": info["CFBundleShortVersionString"],
         "minimumSystemVersion": info["LSMinimumSystemVersion"],
         "filename": archive.name,
         "length": archive.stat().st_size,
-        "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
         "signature": signature,
         "sourceRevision": revision,
     }
+    validate_metadata(metadata, archive)
+    metadata["sha256"] = archive_digest(archive)
+    return metadata
+
+
+def verify_archive(metadata, archive):
+    validate_metadata(metadata, archive)
+    if archive_digest(archive) != metadata["sha256"]:
+        raise ValueError("Update archive checksum mismatch")
+
+
+def verify_release(archive):
+    directory = archive.parent
+    metadata_file = directory / "UPDATE-METADATA.json"
+    metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+    verify_archive(metadata, archive)
+    manifest = (directory / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
+    expected = [f"{metadata['sha256']}  {archive.name}"]
+    for path in [archive.with_suffix(".dmg"), directory / "BUILD-INFO.txt", metadata_file]:
+        expected.append(f"{archive_digest(path)}  {path.name}")
+    appcast = directory / "capture-appcast.xml"
+    if len(manifest) == len(expected) + 1 and appcast.is_file():
+        expected.append(f"{archive_digest(appcast)}  {appcast.name}")
+    if sorted(manifest) != sorted(expected):
+        raise ValueError("Release checksums are incomplete or inconsistent")
 
 
 def create_appcast(metadata, repository, asset_id, archive):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or asset_id <= 0:
         raise ValueError("Expected a GitHub repository and asset identifier")
-    if metadata["filename"] != archive.name or metadata["length"] != archive.stat().st_size:
-        raise ValueError("Update archive metadata mismatch")
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != metadata["sha256"]:
-        raise ValueError("Update archive checksum mismatch")
-    if len(base64.b64decode(metadata["signature"], validate=True)) != 64:
-        raise ValueError("Missing update signature")
+    verify_archive(metadata, archive)
     root = ET.Element("rss", {"version": "2.0"})
     channel = ET.SubElement(root, "channel")
     ET.SubElement(channel, "title").text = "Maccy Capture updates"
@@ -77,6 +116,8 @@ def main():
     metadata.add_argument("--signature", required=True)
     metadata.add_argument("--revision", required=True)
     metadata.add_argument("--output", type=pathlib.Path, required=True)
+    verify = subparsers.add_parser("verify")
+    verify.add_argument("--archive", type=pathlib.Path, required=True)
     appcast = subparsers.add_parser("appcast")
     appcast.add_argument("--metadata", type=pathlib.Path, required=True)
     appcast.add_argument("--repository", required=True)
@@ -87,6 +128,11 @@ def main():
     if arguments.command == "metadata":
         result = create_metadata(arguments.archive, arguments.app, arguments.signature, arguments.revision)
         arguments.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    elif arguments.command == "verify":
+        try:
+            verify_release(arguments.archive)
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            parser.error(f"Could not verify release: {error}")
     else:
         result = create_appcast(
             json.loads(arguments.metadata.read_text(encoding="utf-8")),

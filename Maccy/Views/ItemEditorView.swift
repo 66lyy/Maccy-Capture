@@ -15,6 +15,7 @@ struct ItemEditorView: View {
   @State private var isTextContent: Bool
   @State private var isRichText: Bool
   @State private var isContentTooLarge: Bool
+  @State private var showSaveError = false
 
   private var hasWarning: Bool {
     isContentTooLarge || (isRichText && editableContent.hasChanges)
@@ -126,6 +127,7 @@ struct ItemEditorView: View {
       focusedField = item.hasImage ? .pin : .title
     }
     .onExitCommand { dismiss() }
+    .alert("history_edit_failed", isPresented: $showSaveError) {}
   }
 
   private static var cancelButtonTitle: String {
@@ -191,39 +193,14 @@ struct ItemEditorView: View {
     return titleChanged || pinChanged || contentChanged
   }
 
-  private func applyChanges() {
-    if !item.hasImage && editableTitle != item.item.title {
-      item.item.title = editableTitle
-      item.title = editableTitle
-    }
-
-    if let selectedPin {
-      appState.history.updatePin(item.item, to: selectedPin)
-    }
-
-    guard isTextContent || isRichText else { return }
-    guard editableContent.hasChanges,
-          let data = editableContent.text.data(using: .utf8) else { return }
-
-    let historyItem = item.item
-    historyItem.recognizedText = nil
-    let stringType = NSPasteboard.PasteboardType.string.rawValue
-    historyItem.contents.removeAll { $0.type != stringType }
-
-    if let index = historyItem.contents.firstIndex(where: {
-      $0.type == stringType
-    }) {
-      historyItem.contents[index].value = data
-    } else {
-      historyItem.contents.append(
-        HistoryItemContent(type: stringType, value: data)
-      )
-    }
-  }
-
   private func saveChanges() {
     guard hasChangesToApply else { return }
-    applyChanges()
-    dismiss()
+    do {
+      let text = editableContent.hasChanges ? editableContent.text : nil
+      try appState.history.edit(item, title: editableTitle, text: text, pin: selectedPin)
+      dismiss()
+    } catch {
+      showSaveError = true
+    }
   }
 }

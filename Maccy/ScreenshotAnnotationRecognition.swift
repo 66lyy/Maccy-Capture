@@ -10,6 +10,7 @@ extension ScreenshotAnnotationWindow {
     clearRecognition()
     canvas.commitText()
     let snapshot = canvas.document.renderSnapshot()
+    let crop = canvas.pinCrop
     recognitionButton.isEnabled = false
     setStatus(text("AnnotationRecognizingText"))
     let operation = recognitionOperation
@@ -17,7 +18,7 @@ extension ScreenshotAnnotationWindow {
       let result: Result<String, Error>
       do {
         result = .success(try await TextRecognition.recognizeScreenshot(
-          render: { snapshot.render() }, operation: operation
+          render: { snapshot.render(croppingTo: crop) }, operation: operation
         ))
       } catch {
         result = .failure(error)

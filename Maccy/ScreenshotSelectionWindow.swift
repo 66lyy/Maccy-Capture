@@ -171,7 +171,7 @@ private final class ScrollStopClickTap {
 
 @MainActor
 final class ScrollingScreenshotPanel: NSPanel {
-  private static let pointerTolerance: CGFloat = 6
+  private static let automaticScrollPointerJitterTolerance: CGFloat = 6
   var onFinish: ((Bool) -> Void)?
   var onEdit: (() -> Void)?
   var onCancel: (() -> Void)?
@@ -393,7 +393,7 @@ final class ScrollingScreenshotPanel: NSPanel {
       guard let self else { return }
       let pointer = activityMonitor.mouseLocation
       let moved = hypot(pointer.x - autoScrollPointerOrigin.x, pointer.y - autoScrollPointerOrigin.y)
-        > Self.pointerTolerance
+        > Self.automaticScrollPointerJitterTolerance
       if isAutoScrolling, !ScrollingScreenshotAutoScroll.isAutomaticEvent(event),
          event.type != .mouseMoved || moved {
         onStopAutoScroll?()
@@ -487,7 +487,10 @@ final class ScrollingScreenshotPanel: NSPanel {
     isAutoScrolling = active
     directions.isEnabled = !active && !captureCapped
     speedControl.isEnabled = !active
-    if !active { activityMonitor.disarmStopClick() }
+    if !active {
+      activityMonitor.disarmStopClick()
+      if hintKey == "ScreenshotLongAutoStopped" { trackingWarning = .normal }
+    }
     accessButton.isHidden = hintKey != "ScreenshotLongAutoPermission" && hintKey != "ScreenshotLongAutoClickUnavailable"
     autoHint = hintKey
     updateMousePassthrough(at: activityMonitor.mouseLocation)

@@ -28,15 +28,12 @@ nonisolated struct PinOrder: Codable, Equatable, Defaults.Serializable {
     pins.removeAll { $0 == pin }
   }
 
-  mutating func replace(_ oldPin: String?, with newPin: String) {
-    guard !newPin.isEmpty else { return }
-
-    pins.removeAll { $0 == newPin }
-    if let oldPin, let index = pins.firstIndex(of: oldPin) {
-      pins[index] = newPin
-    } else {
-      pins.append(newPin)
-    }
+  func ordered<Item>(_ items: [Item], by pin: (Item) -> String?) -> [Item] {
+    guard !pins.isEmpty else { return items }
+    var groups = Dictionary(grouping: items, by: pin)
+    var ordered = pins.flatMap { groups.removeValue(forKey: $0) ?? [] }
+    if !groups.isEmpty { ordered += items.filter { groups[pin($0)] != nil } }
+    return ordered
   }
 
   private static func uniquePins(_ pins: [String]) -> [String] {
@@ -87,22 +84,13 @@ final class PinManager {
     pinnedItems[index] = newItem
   }
 
-  func updatePin(of item: HistoryItemDecorator, to pin: String) {
-    guard HistoryItem.supportedPins.contains(pin) else { return }
-    guard item.item.pin != pin else { return }
-    guard !pinnedItems.contains(where: { $0 != item && $0.item.pin == pin })
-    else { return }
-
-    let oldPin = item.item.pin
-    item.item.pin = pin
-
+  func didUpdatePin(of item: HistoryItemDecorator, from oldPin: String?) {
+    guard let pin = item.item.pin, pin != oldPin else { return }
     if !pinnedItems.contains(item) {
       pinnedItems.append(item)
     }
 
-    var order = Defaults[.pinOrder]
-    order.replace(oldPin, with: pin)
-    Defaults[.pinOrder] = order
+    Defaults[.pinOrder] = PinOrder(pins: pinnedItems.compactMap(\.item.pin))
     sortPinnedItems()
   }
 
@@ -160,24 +148,6 @@ final class PinManager {
   }
 
   private func sortPinnedItems() {
-    let originalIndexes = Dictionary(
-      uniqueKeysWithValues: pinnedItems.enumerated().map {
-        ($0.element.id, $0.offset)
-      }
-    )
-    let order = Defaults[.pinOrder].pins
-
-    pinnedItems.sort { lhs, rhs in
-      let lhsIndex =
-        lhs.item.pin.flatMap { order.firstIndex(of: $0) } ?? Int.max
-      let rhsIndex =
-        rhs.item.pin.flatMap { order.firstIndex(of: $0) } ?? Int.max
-
-      if lhsIndex != rhsIndex {
-        return lhsIndex < rhsIndex
-      }
-
-      return (originalIndexes[lhs.id] ?? 0) < (originalIndexes[rhs.id] ?? 0)
-    }
+    pinnedItems = Defaults[.pinOrder].ordered(pinnedItems) { $0.item.pin }
   }
 }

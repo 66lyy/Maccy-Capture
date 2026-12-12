@@ -233,7 +233,7 @@ final class ScreenshotSelectionController {
   private let regionCaptureSession: ScreenshotCaptureSession.SelectionCapture
   private let freezeDisplays: @MainActor ([Display]) async -> [CGImage?]
   private let listWindows: @Sendable () -> [ScreenshotElementDetection.Window]
-  private var isFreezing = false
+  private var selectionID: UUID?
   private var continuation: CheckedContinuation<Selection?, any Error>?
   private var timeoutTask: Task<Void, Never>?
   private var screenObserver: NSObjectProtocol?
@@ -298,21 +298,17 @@ final class ScreenshotSelectionController {
   }
 
   func select(pinImmediately: Bool, timeout: Duration = .seconds(120)) async throws -> Selection? {
-    guard !isSelecting, !isFreezing else { throw ScreenshotCaptureSession.Failure.alreadyCapturing }
+    guard selectionID == nil else { throw ScreenshotCaptureSession.Failure.alreadyCapturing }
     regionCaptureSession.reset()
     try Task.checkCancellation()
     let availableDisplays = displays()
     guard !availableDisplays.isEmpty else { throw ScreenshotCaptureSession.Failure.captureFailed }
-    isFreezing = true
-    let preparedWindows: [ScreenshotSelectionWindow]?
-    do {
-      preparedWindows = try await prepareSelectionWindows(on: availableDisplays, pinImmediately: pinImmediately)
-    } catch {
-      isFreezing = false
-      throw error
-    }
-    isFreezing = false
-    guard let preparedWindows else { return nil }
+    let identifier = UUID()
+    selectionID = identifier
+    defer { if selectionID == identifier { selectionID = nil } }
+    guard let preparedWindows = try await prepareSelectionWindows(
+      on: availableDisplays, pinImmediately: pinImmediately, identifier: identifier
+    ), selectionID == identifier else { return nil }
     return try await withTaskCancellationHandler {
       try Task.checkCancellation()
       return try await withCheckedThrowingContinuation { continuation in
@@ -330,7 +326,7 @@ final class ScreenshotSelectionController {
         timeoutTask = Task { [weak self] in
           do {
             try await Task.sleep(for: timeout)
-            self?.cancel()
+            if self?.selectionID == identifier { self?.cancel() }
           } catch {
             return
           }
@@ -347,15 +343,19 @@ final class ScreenshotSelectionController {
         }
       }
     } onCancel: {
-      Task { @MainActor [weak self] in self?.cancel() }
+      Task { @MainActor [weak self] in
+        if self?.selectionID == identifier { self?.cancel() }
+      }
     }
   }
 
-  private func prepareSelectionWindows(on availableDisplays: [Display], pinImmediately: Bool) async throws
+  private func prepareSelectionWindows(on availableDisplays: [Display], pinImmediately: Bool, identifier: UUID) async throws
     -> [ScreenshotSelectionWindow]? {
     let frozenWindows = await Task.detached(priority: .userInitiated) { [listWindows] in
       listWindows()
     }.value
+    try Task.checkCancellation()
+    guard selectionID == identifier else { return nil }
     let removeWindowShadow = Defaults[.screenshotRemoveWindowShadow]
     async let frozenDisplays = freezeDisplays(availableDisplays)
     async let popupSnapshots = ScreenshotCaptureSession.snapshotPopups(
@@ -363,7 +363,7 @@ final class ScreenshotSelectionController {
     )
     let (frozen, snapshots) = await (frozenDisplays, popupSnapshots)
     try Task.checkCancellation()
-    guard Display.sameLayout(availableDisplays, displays()) else { return nil }
+    guard selectionID == identifier, Display.sameLayout(availableDisplays, displays()) else { return nil }
     let images = FrozenSelectionImages(displays: frozen, snapshots: snapshots)
     return availableDisplays.enumerated().map { index, display in
       makeWindow(
@@ -374,6 +374,7 @@ final class ScreenshotSelectionController {
   }
 
   func cancel() {
+    selectionID = nil
     finish(nil)
   }
 
@@ -762,6 +763,7 @@ final class ScreenshotSelectionController {
 
   private func finish(_ selection: Selection?, closingWindow: ScreenshotSelectionWindow? = nil, failure: Error? = nil) {
     guard let continuation else { return }
+    selectionID = nil
     regionCaptureSession.reset()
     self.continuation = nil
     windowCaptureTask?.cancel()

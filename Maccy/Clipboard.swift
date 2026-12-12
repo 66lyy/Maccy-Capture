@@ -23,6 +23,13 @@ class Clipboard {
 
   static let hostOnlyType = NSPasteboard.PasteboardType("local.maccy.current-host-only")
 
+  static var isIgnoring: Bool { Defaults[.ignoreEvents] || Defaults[.ignoreOnlyNextEvent] }
+
+  static func setIgnoring(_ paused: Bool, once: Bool = false) {
+    Defaults[.ignoreOnlyNextEvent] = paused && once
+    Defaults[.ignoreEvents] = paused
+  }
+
   typealias OnNewCopyHook = (HistoryItem) -> Void
 
   private var onNewCopyHooks: [OnNewCopyHook] = []
@@ -71,8 +78,9 @@ class Clipboard {
 
   func start() {
     guard timer == nil else { return }
+    let interval = Defaults[.clipboardCheckInterval]
     timer = Timer.scheduledTimer(
-      withTimeInterval: Defaults[.clipboardCheckInterval],
+      withTimeInterval: interval.isFinite && interval > 0 ? interval : 0.5,
       repeats: true
     ) { [weak self] _ in
       MainActor.assumeIsolated { self?.checkForChangesInPasteboard() }
@@ -111,10 +119,11 @@ class Clipboard {
   }
 
   @MainActor
-  func copyInMaccy(_ string: String, rtf: Data? = nil) {
-    pasteboard.clearContents()
+  func copyInMaccy(_ string: String, rtf: Data? = nil, hostOnly: Bool = false) {
+    pasteboard.prepareForNewContents(with: hostOnly ? .currentHostOnly : [])
     pasteboard.setString(string, forType: .string)
     if let rtf { pasteboard.setData(rtf, forType: .rtf) }
+    if hostOnly { pasteboard.setString("", forType: Self.hostOnlyType) }
     pasteboard.setString(NSPasteboard.PasteboardType.fromMaccy.rawValue, forType: .source)
     sync()
     checkForChangesInPasteboard()
@@ -132,7 +141,7 @@ class Clipboard {
   func copy(_ item: HistoryItem?, removeFormatting: Bool = false) {
     guard let item else { return }
 
-    let hostOnly = item.contents.contains { $0.type == Self.hostOnlyType.rawValue }
+    let hostOnly = item.isHostOnly
     pasteboard.prepareForNewContents(with: hostOnly ? .currentHostOnly : [])
     var contents = item.contents
 
@@ -285,14 +294,11 @@ class Clipboard {
   }
 
   func permitsHistory(types: Set<NSPasteboard.PasteboardType>, source: String?) -> Bool {
-    if Defaults[.ignoreEvents] {
-      if Defaults[.ignoreOnlyNextEvent] {
-        Defaults[.ignoreEvents] = false
-        Defaults[.ignoreOnlyNextEvent] = false
-      }
+    if Defaults[.ignoreOnlyNextEvent] {
+      Self.setIgnoring(false)
       return false
     }
-    guard !shouldIgnore(types) else { return false }
+    guard !Defaults[.ignoreEvents], !shouldIgnore(types) else { return false }
     return source.map { !shouldIgnore($0) } ?? !Defaults[.ignoreAllAppsExceptListed]
   }
 
@@ -315,8 +321,20 @@ class Clipboard {
       return false
     }
 
+    let deadline = ContinuousClock.now + .milliseconds(150)
     let range = NSRange(string.startIndex..., in: string)
-    return cachedIgnoreRegexes.contains { $0.firstMatch(in: string, range: range) != nil }
+    for regex in cachedIgnoreRegexes {
+      if ContinuousClock.now >= deadline { return true }
+      var ignored = false
+      regex.enumerateMatches(in: string, options: .reportProgress, range: range) { match, flags, stop in
+        if match != nil || flags.contains(.internalError) || ContinuousClock.now >= deadline {
+          ignored = true
+          stop.pointee = true
+        }
+      }
+      if ignored { return true }
+    }
+    return false
   }
 
   private func isEmptyString(_ item: NSPasteboardItem) -> Bool {

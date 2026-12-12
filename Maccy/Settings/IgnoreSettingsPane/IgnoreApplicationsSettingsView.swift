@@ -75,7 +75,7 @@ struct IgnoreApplicationsSettingsView: View {
           .accessibilityLabel(Text("RemoveIgnoreRule", tableName: "IgnoreSettings"))
         }
         .frame(width: 50)
-        .fileDialogDefaultDirectory(URL(string: "/Applications"))
+        .fileDialogDefaultDirectory(URL(fileURLWithPath: "/Applications", isDirectory: true))
         .fileImporter(
           isPresented: $isAdding,
           allowedContentTypes: [.application]

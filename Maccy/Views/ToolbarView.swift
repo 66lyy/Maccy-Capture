@@ -105,11 +105,7 @@ struct ToolbarView: View {
   }
 
   private var selectedImageText: String? {
-    guard let item = selectedImageItem else {
-      return nil
-    }
-
-    let text = item.item.recognizedText ?? item.title
+    guard let text = selectedImageItem?.item.recognizedText else { return nil }
     return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
   }
 

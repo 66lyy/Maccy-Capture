@@ -111,6 +111,7 @@ class FloatingPanel<Content: View>: NSPanel, NSWindowDelegate {
   }
 
   func verticallyResize(to newHeight: CGFloat) {
+    guard isVisible, newHeight.isFinite, newHeight > 0 else { return }
     var newSize = frame.size
     newSize.height = newHeight
     var newOrigin = frame.origin

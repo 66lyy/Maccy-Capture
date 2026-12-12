@@ -14,7 +14,7 @@ from generate_update_feed import SPARKLE, create_appcast, create_metadata
 
 
 class UpdateFeedTests(unittest.TestCase):
-    def run_stable(self, runs, *, download_failures=0, corrupt=False):
+    def run_stable(self, runs, *, download_failures=0, corrupt=False, scenario=''):
         tag = 'maccy-capture-v2.11.0'
         script = pathlib.Path(__file__).with_name('publish_stable.sh').resolve()
         for index, response in enumerate(runs, start=1):
@@ -24,24 +24,45 @@ class UpdateFeedTests(unittest.TestCase):
         dist.mkdir()
         self.info['CFBundleShortVersionString'] = '2.11.0'
         self.save_info()
-        self.archive = self.archive.rename(dist / self.archive.name.replace('2.8.0-', '2.11.0-1042.1-'))
-        self.archive.with_suffix('.dmg').write_bytes(b'synthetic disk image')
-        (dist / 'BUILD-INFO.txt').write_text(f'Source revision: {self.revision}\nVersion: 2.11.0\n')
-        (dist / 'UPDATE-METADATA.json').write_text(json.dumps(self.metadata()))
+        self.archive = self.archive.rename(dist / self.archive.name.replace('2.8.0-', '2.11.0-'))
+        disk_image = self.archive.with_suffix('.dmg')
+        if scenario == 'mismatched-dmg':
+            disk_image = disk_image.with_name(disk_image.name.replace('1042.1', '1043.1'))
+        disk_image.write_bytes(b'synthetic disk image')
+        (dist / 'BUILD-INFO.txt').write_text(f'Source revision: {self.revision}\nVersion: 2.11.0\nBuild version: 1042.1\n')
+        metadata = self.metadata()
+        if scenario == 'invalid-signature':
+            metadata['signature'] = ''
+        if scenario == 'wrong-archive-hash':
+            metadata['sha256'] = '0' * 64
+        (dist / 'UPDATE-METADATA.json').write_text(json.dumps(metadata))
         checksums = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
-                            for path in sorted(dist.iterdir()))
+                            for path in sorted(dist.iterdir()) if scenario != 'missing-dmg-hash' or path != disk_image)
         (dist / 'SHA256SUMS.txt').write_text(checksums)
         if corrupt:
             self.archive.write_bytes(b'corrupt')
 
         mock = self.root / 'gh'
-        mock.write_text('''#!/usr/bin/env bash
+        mock.write_text(r'''#!/usr/bin/env bash
 set -euo pipefail
 log="$RUNNER_TEMP/commands"
 echo "$1 $2" >> "$log"
 case "$1:$2" in
-  api:*/releases/tags/*) exit 1;;
-  api:*/commits/tags/*) echo "$FIXTURE_SHA";;
+  api:*/releases/tags/*)
+    if [[ "$FIXTURE_SCENARIO" == lookup-error ]]; then echo 'HTTP 503' >&2; exit 1; fi
+    echo 'HTTP 404: Not Found' >&2; exit 1;;
+  api:*/releases\?per_page=100)
+    [[ "$3" == --paginate ]]
+    if [[ "$FIXTURE_SCENARIO" == list-error ]]; then exit 1; fi
+    echo '[{"tag_name":"unrelated","draft":true}]'
+    if [[ -f "$RUNNER_TEMP/stable-release.json" ]]; then jq -s . "$RUNNER_TEMP/stable-release.json"; fi;;
+  api:https://api.github.com/repos/fixture/capture/releases/99)
+    if [[ "$FIXTURE_SCENARIO" == published ]]; then jq '.draft = false' "$RUNNER_TEMP/stable-release.json"; exit; fi
+    cat "$RUNNER_TEMP/stable-release.json";;
+  api:*/commits/tags/*)
+    if [[ "$FIXTURE_SCENARIO" == moved-tag && -f "$RUNNER_TEMP/stable-release.json" ]]; then
+      echo "b${FIXTURE_SHA:1}"
+    else echo "$FIXTURE_SHA"; fi;;
   api:*/compare/*) echo identical;;
   api:*/actions/workflows/*)
     [[ "$2" == "repos/fixture/capture/actions/workflows/build-capture.yml/runs?branch=master&event=push&head_sha=$FIXTURE_SHA&per_page=100" ]]
@@ -58,7 +79,19 @@ case "$1:$2" in
     [[ ! -e "$7/partial" ]]
     cp "$RUNNER_TEMP/dist/"* "$7/";;
   release:view) echo 123;;
-  release:create|release:upload|release:edit) :;;
+  release:create)
+    [[ " $* " == *" --verify-tag "* && " $* " == *" --target $FIXTURE_SHA "* ]]
+    target="$FIXTURE_SHA"
+    if [[ "$FIXTURE_SCENARIO" == wrong-target ]]; then target="b${FIXTURE_SHA:1}"; fi
+    printf '{"tag_name":"%s","target_commitish":"%s","draft":true,"url":"https://api.github.com/repos/fixture/capture/releases/99","assets":[]}' "$3" "$target" > "$RUNNER_TEMP/stable-release.json";;
+  release:upload)
+    name="$(basename "$4")"
+    if [[ "$FIXTURE_SCENARIO" == incomplete && "$name" == SHA256SUMS.txt ]]; then exit 0; fi
+    digest="sha256:$(shasum -a 256 "$4" | cut -d ' ' -f 1)"
+    jq --arg name "$name" --arg digest "$digest" '(.assets | length) as $n | .assets += [{"id": (123 + $n), "name": $name, "state": "uploaded", "digest": $digest}]' \
+      "$RUNNER_TEMP/stable-release.json" > "$RUNNER_TEMP/stable-release.next.json"
+    mv "$RUNNER_TEMP/stable-release.next.json" "$RUNNER_TEMP/stable-release.json";;
+  release:edit|release:delete-asset) :;;
   *) exit 99;;
 esac
 ''')
@@ -72,6 +105,7 @@ esac
             'GH_REPO': 'fixture/capture', 'MACCY_DEFAULT_BRANCH': 'master', 'MACCY_RELEASE_TAG': tag,
             'FIXTURE_SHA': self.revision, 'FIXTURE_RESPONSES': str(len(runs)),
             'FIXTURE_DOWNLOAD_FAILURES': str(download_failures),
+            'FIXTURE_SCENARIO': scenario,
         }
         result = subprocess.run(['bash', str(script)], env=environment, capture_output=True, text=True, timeout=30)
         return result, (self.root / 'commands').read_text().splitlines()
@@ -111,6 +145,161 @@ esac
         self.assertEqual(commands.count('run download'), 6)
         self.assertNotIn('release create', commands)
 
+    def test_release_lookup_failure_does_not_create_a_draft(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='lookup-error')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('release create', commands)
+
+    def test_failed_draft_pagination_does_not_create_a_release(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='list-error')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('release create', commands)
+
+    def test_mismatched_disk_image_is_not_uploaded(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='mismatched-dmg')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn('release create', commands)
+
+    def test_missing_disk_image_checksum_blocks_draft_creation(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='missing-dmg-hash')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('release create', commands)
+
+    def test_invalid_signature_blocks_draft_creation(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='invalid-signature')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('release create', commands)
+
+    def test_inconsistent_archive_digest_blocks_draft_creation(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='wrong-archive-hash')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('release create', commands)
+
+    def test_draft_target_must_match_even_after_creation(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='wrong-target')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('does not match', result.stderr)
+        self.assertNotIn('release upload', commands)
+
+    def test_stable_rechecks_draft_before_touching_assets(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='published')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('immutable', result.stderr)
+        self.assertNotIn('release upload', commands)
+        self.assertNotIn('release edit', commands)
+
+    def test_stable_rejects_a_changed_tag_before_publishing(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='moved-tag')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('tag changed', result.stderr)
+        self.assertNotIn('release edit', commands)
+
+    def test_incomplete_asset_list_does_not_go_live(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='incomplete')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('incomplete', result.stderr)
+        self.assertNotIn('release edit', commands)
+
+    def test_stable_resumes_an_existing_draft_after_an_interrupted_upload(self):
+        repository_root = pathlib.Path(__file__).resolve().parent.parent
+        script = repository_root / 'script/publish_stable.sh'
+        tag = 'maccy-capture-v2.11.0'
+        distribution = self.root / 'dist'
+        distribution.mkdir()
+        archive = distribution / f'Maccy-Capture-2.11.0-build1042.1-{self.revision[:12]}-universal.zip'
+        archive.write_bytes(b'synthetic stable archive')
+        disk_image = archive.with_suffix('.dmg')
+        disk_image.write_bytes(b'synthetic disk image')
+        self.info['CFBundleShortVersionString'] = '2.11.0'
+        self.save_info()
+        metadata = create_metadata(archive, self.app, self.signature, self.revision)
+        (distribution / 'UPDATE-METADATA.json').write_text(json.dumps(metadata), encoding='utf-8')
+        (distribution / 'BUILD-INFO.txt').write_text(
+            f'Source revision: {self.revision}\nVersion: 2.11.0\nBuild version: 1042.1\n', encoding='utf-8')
+        (distribution / 'SHA256SUMS.txt').write_text(''.join(
+            f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
+            for path in sorted(distribution.iterdir())), encoding='utf-8')
+
+        release_file = self.root / 'release.json'
+        commands = self.root / 'commands.jsonl'
+        mock_gh = self.root / 'gh'
+        mock_gh.write_text(
+            f'#!{sys.executable}\n'
+            'import hashlib, json, os, pathlib, sys\n'
+            'args = sys.argv[1:]\n'
+            'log = pathlib.Path(os.environ["COMMAND_LOG"])\n'
+            'log.open("a").write(json.dumps(args) + "\\n")\n'
+            'state_path = pathlib.Path(os.environ["RELEASE_FILE"])\n'
+            'url = "https://api.github.com/repos/fixture/capture/releases/99"\n'
+            'state = json.loads(state_path.read_text()) if state_path.exists() else None\n'
+            'if args[:2] == ["api", "repos/fixture/capture/releases/tags/" + os.environ["MACCY_RELEASE_TAG"]]:\n'
+            '    sys.exit("HTTP 404: Not Found")\n'
+            'elif args == ["api", "repos/fixture/capture/releases?per_page=100", "--paginate"]:\n'
+            '    print(json.dumps([state] if state else []))\n'
+            'elif args[:2] == ["api", "repos/fixture/capture/commits/heads/master"]:\n'
+            '    print("b" * 40 if os.environ.get("RETRIED") else os.environ["FIXTURE_SHA"])\n'
+            'elif args[:2] == ["api", "repos/fixture/capture/commits/tags/" + os.environ["MACCY_RELEASE_TAG"]]:\n'
+            '    sys.exit("HTTP 422: No commit found")\n'
+            'elif args[:2] == ["api", "repos/fixture/capture/git/ref/tags/" + os.environ["MACCY_RELEASE_TAG"]]:\n'
+            '    sys.exit("HTTP 404: Not Found")\n'
+            'elif args[:2] == ["api", "repos/fixture/capture/compare/" + os.environ["FIXTURE_SHA"] + "...master"]:\n'
+            '    print("identical")\n'
+            'elif args[0] == "api" and "/actions/workflows/" in args[1]:\n'
+            '    print("21 8 completed success")\n'
+            'elif args[:2] == ["api", url]:\n'
+            '    if state is None: sys.exit("missing release")\n'
+            '    print(json.dumps(state))\n'
+            'elif args[:2] == ["run", "download"]:\n'
+            '    target = pathlib.Path(args[args.index("-D") + 1])\n'
+            '    target.mkdir(parents=True, exist_ok=True)\n'
+            '    source = pathlib.Path(os.environ["RUNNER_TEMP"]) / "dist"\n'
+            '    [pathlib.Path(__import__("shutil").copy(path, target)) for path in source.iterdir()]\n'
+            'elif args[:2] == ["release", "create"]:\n'
+            '    state_path.write_text(json.dumps({"tag_name": args[2], "target_commitish": args[args.index("--target") + 1], "draft": True, "url": url, "assets": []}))\n'
+            'elif args[:2] == ["release", "upload"]:\n'
+            '    state = json.loads(state_path.read_text())\n'
+            '    path = pathlib.Path(args[3])\n'
+            '    existing = next((asset for asset in state["assets"] if asset["name"] == path.name), None)\n'
+            '    if existing: sys.exit("immutable asset exists")\n'
+            '    asset = {"id": len(state["assets"]) + 1, "name": path.name, "state": "starter", "digest": None}\n'
+            '    state["assets"].append(asset); state_path.write_text(json.dumps(state))\n'
+            '    if path.name.endswith(".dmg") and not os.environ.get("RETRIED"):\n'
+            '        sys.exit("simulated interrupted upload")\n'
+            '    asset.update(state="uploaded", digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())\n'
+            '    state_path.write_text(json.dumps(state))\n'
+            'elif args[:2] == ["release", "delete-asset"]:\n'
+            '    state["assets"] = [asset for asset in state["assets"] if asset["name"] != args[3]]\n'
+            '    state_path.write_text(json.dumps(state))\n'
+            'elif args[:2] == ["release", "edit"]:\n'
+            '    state["draft"] = False; state_path.write_text(json.dumps(state))\n'
+            'elif args[:2] == ["release", "view"]:\n'
+            '    print(json.dumps(state))\n'
+            'else: sys.exit("unexpected gh command: " + repr(args))\n',
+            encoding='utf-8')
+        mock_gh.chmod(0o700)
+        environment = os.environ | {
+            'PATH': f'{self.root}{os.pathsep}{os.environ["PATH"]}',
+            'RUNNER_TEMP': str(self.root), 'COMMAND_LOG': str(commands), 'RELEASE_FILE': str(release_file),
+            'GH_REPO': 'fixture/capture', 'MACCY_DEFAULT_BRANCH': 'master', 'MACCY_RELEASE_TAG': tag,
+            'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+            'GITHUB_REF': 'refs/heads/master', 'FIXTURE_SHA': self.revision,
+        }
+        first = subprocess.run(['bash', str(script)], env=environment, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(first.returncode, 0)
+        self.assertTrue(release_file.exists(), first.stderr)
+        draft = json.loads(release_file.read_text())
+        self.assertTrue(draft['draft'])
+        self.assertEqual(draft['tag_name'], tag)
+
+        second = subprocess.run(['bash', str(script)], env=environment | {'RETRIED': 'yes'},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertFalse(json.loads(release_file.read_text())['draft'])
+        recorded = [json.loads(line) for line in commands.read_text().splitlines()]
+        self.assertEqual(sum(command[:2] == ['release', 'create'] for command in recorded), 1)
+        self.assertEqual(sum(command[1].endswith('commits/heads/master') for command in recorded), 1)
+        self.assertTrue(any(command[:2] == ['release', 'delete-asset'] for command in recorded))
+
     def test_stable_does_not_retry_or_publish_corrupt_artifact(self):
         result, commands = self.run_stable([[self.build_run()]], corrupt=True)
         self.assertNotEqual(result.returncode, 0)
@@ -131,7 +320,7 @@ esac
         }
         self.save_info()
         self.revision = "a" * 40
-        self.archive = self.root / f"Maccy-Capture-2.8.0-{self.revision[:12]}-universal.zip"
+        self.archive = self.root / f"Maccy-Capture-2.8.0-build1042.1-{self.revision[:12]}-universal.zip"
         self.archive.write_bytes(b"synthetic archive fixture")
         self.signature = base64.b64encode(b"x" * 64).decode("ascii")
 
@@ -163,6 +352,23 @@ esac
         self.archive.write_bytes(b"tampered archive")
         with self.assertRaises(ValueError):
             create_appcast(metadata, "fixture/capture", 123, self.archive)
+
+    def test_archive_name_must_match_metadata_on_creation_and_publication(self):
+        metadata = self.metadata()
+        for key, value in [('version', '1043.1'), ('shortVersion', '2.8.1'), ('sourceRevision', 'b' * 40),
+                           ('minimumSystemVersion', 'invalid'), ('length', 0)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                create_appcast(metadata | {key: value}, 'fixture/capture', 123, self.archive)
+        self.info['CFBundleVersion'] = '1043.1'
+        self.save_info()
+        with self.assertRaises(ValueError):
+            self.metadata()
+
+    def test_changed_archive_same_length_is_rejected(self):
+        metadata = self.metadata()
+        self.archive.write_bytes(b'X' * metadata['length'])
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            create_appcast(metadata, 'fixture/capture', 123, self.archive)
 
     def test_unsigned_metadata_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -235,7 +441,6 @@ esac
         stderr, commands = run()
         self.assertIn("finished with failure; not publishing", stderr)
         self.assertEqual(commands, [
-            f"repos/fixture/capture/releases/tags/{tag}",
             f"repos/fixture/capture/commits/tags/{tag}",
             f"repos/fixture/capture/compare/{self.revision}...master",
             "repos/fixture/capture/actions/workflows/build-capture.yml/"
@@ -244,6 +449,9 @@ esac
         stderr, commands = run(TAG_EXISTS="no")
         self.assertIn("Could not resolve the release tag", stderr)
         self.assertEqual(commands[-1], f"repos/fixture/capture/commits/tags/{tag}")
+        stderr, commands = run(TAG_EXISTS="no", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/master")
+        self.assertIn("Could not resolve the release tag", stderr)
+        self.assertEqual(commands, [f"repos/fixture/capture/commits/tags/{tag}"])
         stderr, commands = run(COMPARE_STATUS="diverged")
         self.assertIn("is not on master", stderr)
         self.assertEqual(commands[-1], f"repos/fixture/capture/compare/{self.revision}...master")
@@ -268,7 +476,7 @@ esac
         metadata = distribution / "UPDATE-METADATA.json"
         metadata.write_text(json.dumps(self.metadata()), encoding="utf-8")
         build_info = distribution / "BUILD-INFO.txt"
-        build_info.write_text(f"Source revision: {self.revision}\n", encoding="utf-8")
+        build_info.write_text(f"Source revision: {self.revision}\nVersion: 2.8.0\nBuild version: 1042.1\n", encoding="utf-8")
         checksums = distribution / "SHA256SUMS.txt"
         checksums.write_text(
             "".join(
@@ -288,6 +496,8 @@ esac
             "exists = store.exists()\n"
             "assets = json.loads(store.read_text()) if exists else {}\n"
             "draft_marker = pathlib.Path(os.environ['ASSET_STORE'] + '.draft')\n"
+            "release_file = pathlib.Path(os.environ['ASSET_STORE'] + '.release.json')\n"
+            "interrupted = pathlib.Path(os.environ['ASSET_STORE'] + '.interrupted')\n"
             "def snapshot():\n"
             "    store.write_text(json.dumps(assets))\n"
             "with open(os.environ['COMMAND_LOG'], 'a') as log:\n"
@@ -303,12 +513,16 @@ esac
             "        {'sha': 'c'*40, 'parents': [{}, {}], 'commit': {'message': 'Merge omitted'}},\n"
             "        {'sha': 'a'*40, 'parents': [{}], 'commit': {'message': 'Newest change'}}],\n"
             "        'files': [{'patch': 'x' * 300000}]}))\n"
+            "elif arguments == ['api', 'repos/fixture/capture/releases?per_page=100', '--paginate']:\n"
+            "    print(json.dumps([json.loads(release_file.read_text())] if release_file.exists() else []))\n"
             "elif arguments[0] == 'api' and ('/releases/tags/' in arguments[1] or\n"
             "        arguments[1] == 'https://api.github.com/repos/fixture/capture/releases/99'):\n"
-            "    if '/releases/tags/' in arguments[1] and draft_marker.exists():\n"
+            "    if not release_file.exists():\n"
             "        sys.exit('HTTP 404: Not Found')\n"
-            "    response = json.dumps({'assets': list(assets.values())})\n"
-            "    print(response)\n"
+            "    release = json.loads(release_file.read_text())\n"
+            "    if '/releases/tags/' in arguments[1] and release['draft']: sys.exit('HTTP 404: Not Found')\n"
+            "    release['assets'] = list(assets.values())\n"
+            "    print(json.dumps(release))\n"
             "elif arguments[:2] == ['release', 'upload']:\n"
             "    for path in map(pathlib.Path, arguments[3:]):\n"
             "        identifier = max([122] + [asset['id'] for asset in assets.values()]) + 1\n"
@@ -318,18 +532,21 @@ esac
             "            'created_at': '2026-11-20T02:00:00Z',\n"
             "            'digest': 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()}\n"
             "        snapshot()\n"
+            "        if path.name.endswith('.zip') and not interrupted.exists():\n"
+            "            assets[path.name]['state'] = 'starter'; assets[path.name]['digest'] = None\n"
+            "            snapshot(); interrupted.touch(); sys.exit('simulated interrupted upload')\n"
             "elif arguments[:2] == ['release', 'delete-asset']:\n"
             "    del assets[arguments[3]]\n"
             "    snapshot()\n"
-            "elif arguments[:2] == ['release', 'view']:\n"
-            "    if not exists: sys.exit(1)\n"
-            "    print('https://api.github.com/repos/fixture/capture/releases/99' if 'apiUrl' in arguments else '{}')\n"
             "elif arguments[:2] == ['release', 'create']:\n"
             "    draft_marker.touch()\n"
+            "    release_file.write_text(json.dumps({'tag_name': arguments[2], 'target_commitish': os.environ['GITHUB_SHA'],\n"
+            "        'draft': True, 'url': 'https://api.github.com/repos/fixture/capture/releases/99'}))\n"
             "    snapshot()\n"
             "elif arguments[:2] == ['release', 'edit']:\n"
             "    assert '--draft=false' in arguments and '--prerelease' in arguments\n"
-            "    if draft_marker.exists(): draft_marker.unlink()\n"
+            "    release = json.loads(release_file.read_text()); release['draft'] = False\n"
+            "    release_file.write_text(json.dumps(release))\n"
             "if '--notes-file' in arguments:\n"
             "    pathlib.Path(os.environ['NOTES_COPY']).write_text(pathlib.Path(arguments[arguments.index('--notes-file')+1]).read_text())\n",
             encoding="utf-8",
@@ -348,15 +565,22 @@ esac
             "MACCY_DEFAULT_BRANCH": "master",
             "MACCY_DIST_DIR": str(distribution),
         }
-        for _ in range(2):  # A retry must keep the same feed and archive IDs.
-            result = subprocess.run(
-                ["bash", str(repository_root / "script/publish_prerelease.sh")],
-                env=environment,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
+        first_attempt = subprocess.run(
+            ["bash", str(repository_root / "script/publish_prerelease.sh")],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(first_attempt.returncode, 0)
+        second_attempt = subprocess.run(
+            ["bash", str(repository_root / "script/publish_prerelease.sh")],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(second_attempt.returncode, 0, second_attempt.stderr)
         commands = [json.loads(line) for line in command_log.read_text().splitlines()]
         compares = [c for c in commands if c[0] == 'api' and '/compare/' in c[1]]
         self.assertEqual(compares, [
@@ -371,7 +595,7 @@ esac
             self.assertIn(option, creates[0])
         build_commands = [c for c in commands if len(c) > 2 and c[2] == tag]
         build_uploads = [c for c in build_commands if c[1] == "upload"]
-        self.assertEqual(len(build_uploads), 6, "retry must skip all identical assets")
+        self.assertEqual(len(build_uploads), 7, "retry deletes the incomplete starter and re-uploads it once")
         enclosure = ET.parse(distribution / "capture-appcast.xml").find("channel/item/enclosure")
         uploaded_zip = json.loads(asset_store.read_text())[archive.name]
         self.assertEqual(enclosure.get("url"),
@@ -381,6 +605,7 @@ esac
         self.assertTrue(all('--clobber' not in c for c in build_uploads))
         self.assertGreater(build_commands.index(next(c for c in build_commands if c[1] == 'edit')),
                            max(i for i, c in enumerate(build_commands) if c[1] == 'upload'))
+        self.assertTrue(any(c[1] == 'delete-asset' and c[3] == archive.name for c in build_commands))
         notes = (self.root / "notes.md").read_text()
         self.assertIn("Changes / 更新内容", notes)
         self.assertLess(notes.index('Newest change'), notes.index('First change'))

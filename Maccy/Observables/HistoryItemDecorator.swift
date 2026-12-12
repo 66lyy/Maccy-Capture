@@ -60,13 +60,22 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   @ObservationIgnored private var thumbnailBounds: NSSize?
   @ObservationIgnored private var thumbnailRequests: Set<UUID> = []
   private(set) var cachedPreviewText: SizedString?
+  private(set) var textPreviewID = UUID()
+
+  func invalidateTextPreview() {
+    cachedPreviewText = nil
+    textPreviewID = UUID()
+  }
+
   var previewText: SizedString {
     if let cachedPreviewText { return cachedPreviewText }
+    let generation = textPreviewID
     let text = withObservationTracking {
       SizedString(item.previewableText, maxParagraphBytes: Self.previewMaxParagraphSize)
     } onChange: { [weak self] in
       DispatchQueue.main.async { [weak self] in
-        self?.cachedPreviewText = nil
+        guard self?.textPreviewID == generation else { return }
+        self?.invalidateTextPreview()
       }
     }
     cachedPreviewText = text
@@ -82,10 +91,7 @@ class HistoryItemDecorator: Identifiable, Hashable, HasVisibility {
   var isUnpinned: Bool { item.pin == nil }
 
   func hash(into hasher: inout Hasher) {
-    // We need to hash title and attributedTitle, so SwiftUI knows it needs to update the view if they chage
     hasher.combine(id)
-    hasher.combine(title)
-    hasher.combine(attributedTitle)
   }
 
   private(set) var item: HistoryItem

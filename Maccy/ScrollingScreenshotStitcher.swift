@@ -467,10 +467,11 @@ nonisolated struct ScrollingScreenshotStitcher {
 
   mutating func prepareForAutoScroll() {
     // Called once at the start of a new automatic run, not for per-frame
-    // mismatches during an active run. A retry after an unconfirmed mismatch
-    // must find a unique anchor inside the saved bounds before appending rows.
+    // mismatches during an active run. One rejected frame is not enough to
+    // declare a lost canvas: the next frame must still prove its overlap with
+    // the last accepted signatures before it can append anything.
     lastFrame = nil
-    if failedFrames > 0 { isLost = true }
+    if failedFrames >= 2 { isLost = true }
   }
 
   @discardableResult
@@ -769,14 +770,15 @@ nonisolated struct ScrollingScreenshotHintState {
   var shouldShowSlowScrollHint: Bool { warning != .normal }
 
   mutating func record(_ result: ScrollingScreenshotStitcher.AppendResult,
-                       shift: Int? = nil, maximumShift: Int = 0, now: Duration = .zero) {
+                       shift: Int? = nil, maximumShift: Int = 0, automaticScroll: Bool = false,
+                       now: Duration = .zero) {
     if result != .unchanged { unchangedSince = nil }
     switch result {
     case .unmatched:
       fastFrames = 0
       calmFrames = 0
       consecutiveFailures = min(2, consecutiveFailures + 1)
-      if consecutiveFailures == 2 { warning = .lostTrack }
+      if automaticScroll || consecutiveFailures == 2 { warning = .lostTrack }
     case .appended:
       consecutiveFailures = 0
       if warning == .lostTrack { warning = .normal }
@@ -1134,11 +1136,13 @@ actor ScrollingScreenshotProcessor {
     if stitcher == nil {
       stitcher = ScrollingScreenshotStitcher(width: image.width, height: image.height, maximumPixels: maximumPixels)
     }
+    let previousWidth = stitcher!.imageWidth
     let changed = stitcher!.append(image, awaitingScrollSettlement: automaticScroll)
     if stitcher!.isTracking, hintState.consecutiveFailures > 0 { hintState = ScrollingScreenshotHintState() }
     hintState.record(stitcher!.appendResult, shift: stitcher!.matchedShift,
-      maximumShift: stitcher!.maximumMatchableShift, now: clockOrigin.duration(to: .now))
-    needsPreview = needsPreview || changed
+      maximumShift: stitcher!.maximumMatchableShift, automaticScroll: automaticScroll,
+      now: clockOrigin.duration(to: .now))
+    needsPreview = needsPreview || changed || previousWidth != stitcher!.imageWidth
     try Task.checkCancellation()
     let capped = stitcher!.capReached
     let thumbnail = needsPreview && (refreshPreview || capped || startsAutoScroll) ? stitcher!.thumbnail() : nil
@@ -1173,6 +1177,7 @@ actor ScrollingScreenshotProcessor {
     defer {
       stitcher = nil
       needsPreview = false
+      hintState = ScrollingScreenshotHintState()
     }
     try Task.checkCancellation()
     guard let rows = stitcher.map({ 0..<$0.height }) else { return nil }

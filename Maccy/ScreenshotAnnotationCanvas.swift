@@ -138,7 +138,7 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
   func clearPinCrop() {
     pinCrop = nil
     cropDrag = nil
-    needsDisplay = true
+    changed()
   }
 
   private func drawSelection() {
@@ -211,7 +211,7 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
         pinCrop = crop
       }
       cropDrag = nil
-      needsDisplay = true
+      changed()
       return
     }
     let wasMoving = isMovingMark

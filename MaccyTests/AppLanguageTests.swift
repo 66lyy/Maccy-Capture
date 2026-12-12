@@ -132,6 +132,18 @@ struct PreferencesWindowTests {
     #expect(cache.values.isEmpty)
   }
 
+  @Test("Editing an ignore rule preserves neighboring rules and rejects duplicates and invalid expressions")
+  func ignoreRuleEdits() {
+    typealias Rules = IgnoreRegexpsSettingsView
+    let input = ["^first", "^other", "^first", ""]
+    #expect(Rules.uniqueRules(input) == ["^first", "^other"])
+    #expect(Rules.replacing("^first", with: "^updated", in: input) == ["^updated", "^other"])
+    for draft in ["", "[", "^first", "^other"] {
+      #expect(Rules.replacing("^first", with: draft, in: input) == nil)
+    }
+    #expect(Rules.replacing("^missing", with: "^new", in: input) == nil)
+  }
+
   @Test("Visiting other preferences pages preserves native shortcut controls until close")
   func switchingPagesReusesControls() async throws {
     try #require(AppDelegate.isTesting)
@@ -407,6 +419,24 @@ struct AppLanguageTests {
     #expect(
       bundle.localizedString(forKey: "ScreenshotSection", value: nil, table: "GeneralSettings") != "ScreenshotSection"
     )
+  }
+
+  @Test("Simplified and Traditional Chinese General Settings have matching keys")
+  func chineseGeneralSettingsKeyParity() throws {
+    func table(_ localization: String) throws -> [String: String] {
+      let path = try #require(Bundle.main.path(forResource: localization, ofType: "lproj"))
+      let file = try #require(Bundle(path: path)?.url(forResource: "GeneralSettings", withExtension: "strings"))
+      let data = try Data(contentsOf: file)
+      let propertyList = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+      return try #require(propertyList as? [String: String])
+    }
+
+    let simplified = try table("zh-Hans")
+    let traditional = try table("zh-Hant")
+    #expect(Set(simplified.keys) == Set(traditional.keys),
+      "Missing in Traditional: \(Set(simplified.keys).subtracting(traditional.keys).sorted())")
+    #expect(Set(traditional.keys).subtracting(simplified.keys).isEmpty,
+      "Unexpected Traditional keys: \(Set(traditional.keys).subtracting(simplified.keys).sorted())")
   }
 
   @Test("The status item accessibility label uses the app's display name in every shipped locale")

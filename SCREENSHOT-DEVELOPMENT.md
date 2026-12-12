@@ -70,8 +70,8 @@ A separate glass panel shows the stitched thumbnail and pixel size. Enter / ⌘C
 and Esc / ⌘W cancels. Start anywhere and scroll in either direction; revisiting captured rows does not duplicate them.
 Alternatively, choose **Auto-scroll up** or **Auto-scroll down** (requires Accessibility permission).
 If access is missing, copy any partial image you want to keep. **Open System Settings** ends the capture so that Settings itself will not be captured. Allow Maccy Capture in Accessibility, return to the page and start a new capture. Manual scrolling does not require this grant.
-Keep the selection center over the scrollable content: auto-scroll moves the pointer there at startup and waits for each step to match before sending another.
-Click once to stop without discarding the image; at the page edge or on a failed match it also stops automatically.
+Keep the selection center over the scrollable content. Auto-scroll targets that point without moving the pointer and waits for each step to match before sending another.
+Click, scroll manually, drag, or move the pointer more than six points from its starting position to stop without discarding the image. Auto-scroll also stops at a page edge or if matching fails to recover.
 Captures exclude all capture controls; unchanged, blank, or unmatched frames do not extend the image. Sticky headers and footers
 are kept once. The normal selection timeout stops, but display-layout changes still cancel;
 capture pauses at the 100-million-pixel limit so you can copy or pin the result.
@@ -194,8 +194,8 @@ Changes that also affect code still trigger a build.
 Stable tag pushes and manual dispatch are not subject to this documentation filter.
 
 The pipeline uses Xcode 26.6 on GitHub's hosted `macos-26` runner.
-It first runs the six regression suites listed below using generated images and simulated input,
-without accessing the developer's desktop, clipboard, history, or keychain.
+It runs the complete `MaccyTests` target, not `MaccyUITests`. Tests use generated images,
+simulated input, an isolated clipboard and history, and a local WebKit fixture.
 With Apple Swift 6.3.3, the Release optimizer's `EarlyPerfInliner` pass crashes
 in the synthesized `FloatingPanel` deinitializer on both `arm64` and `x86_64`.
 An explicit empty `FloatingPanel` deinitializer marked `@_optimize(none)` works around
@@ -225,7 +225,11 @@ The packages do not include private keys, and packaging does not modify the inst
 Successful artifacts are retained for 14 days and failure diagnostics for 7 days.
 Successful default-branch builds each publish a separate test build in Releases
 with the ZIP, DMG, `SHA256SUMS.txt`, and `BUILD-INFO.txt`.
+Before creating a draft or uploading files, both release jobs check the signature format and archive digest
+in the update metadata and verify that the checksum list covers the ZIP, DMG, build information, and metadata.
 The release stays a draft until the signed ZIP, supporting files, and `capture-appcast.xml` upload.
+If an upload is interrupted, rerun the job with the same artifacts. Publishing resumes the matching draft,
+skips assets with matching digests, and retries incomplete uploads. A published release is never overwritten.
 To publish a stable release, commit the matching app version and `docs/releases/VERSION.md`,
 wait for a successful default-branch push build, then push `maccy-capture-vMAJOR.MINOR.PATCH`
 at that commit. **Publish stable release** verifies the commit and reuses its signed ZIP and DMG
@@ -285,22 +289,23 @@ official releases over customized features.
 ## Repository Updates
 
 `SoftwareUpdater` is a single application-lifetime Sparkle controller started after normal launch.
-The application's own preference controls a single automatic check at launch. Manual checks remain available.
+When enabled, automatic checks run at launch, when enabled in settings, and about once a day thereafter.
+Manual checks remain available.
 Each check anonymously resolves the configured channel. Stable (default) accepts only a published
 `maccy-capture-vMAJOR.MINOR.PATCH` release from GitHub's Latest Release endpoint; Preview selects
-the newest published valid stable release or per-build prerelease among the ten releases returned by the API.
+the newest complete stable release or per-build prerelease by update time in the repository's public Atom feed.
 Channel changes do not downgrade the app.
-Each check confirms `capture-appcast.xml` exists and loads it from the public download URL.
-The attachment ID varies the download URL when a new release replaces the file, avoiding a stale cached redirect.
-Sparkle requests RSS; the GitHub asset API can respond with JSON instead of the file to that request.
-Background discovery is skipped during capture or annotation; repeated checks cannot overlap.
+Each check reads `UPDATE-METADATA.json` and confirms `capture-appcast.xml` exists for the selected tag.
+Sparkle loads the feed from the tag's public download URL. The updater checks the archive length and rewrites
+the repository's asset-ID URL to the versioned ZIP URL derived from the tag and metadata.
+Background discovery is deferred during capture or annotation and retried later; repeated checks cannot overlap.
 Sparkle's independent scheduler and automatic installation-on-quit are disabled.
 The user confirms installation, which then restarts the running host bundle at its existing path.
 That restart bypasses Clear History on Quit, just like the existing internal restart.
 Temporary pins and unsaved annotations do not survive restart.
 
-Repository discovery refuses redirects; Sparkle's archive URLs must exactly match asset IDs and lengths
-from the resolved repository release. External release notes and system profiling are disabled.
+Discovery inspects the Latest redirect without following it. Metadata and feed checks permit redirects only
+to GitHub's release asset CDN. External release notes and system profiling are disabled.
 An unavailable or invalid release, mismatched package, or signature failure leaves the existing app intact.
 
 The update archive is signed after all packaging modifications with a dedicated Ed25519 key.
@@ -335,12 +340,7 @@ system policy, signature changes, and installation paths still require real-devi
 ```sh
 xcodebuild -project Maccy.xcodeproj -scheme Maccy -configuration Debug \
   -destination 'platform=macOS' -derivedDataPath /private/tmp/MaccyCaptureAgentTests \
-  -only-testing:MaccyTests/AppIdentityTests \
-  -only-testing:MaccyTests/SoftwareUpdaterTests \
-  -only-testing:MaccyTests/AppLanguageTests \
-  -only-testing:MaccyTests/ScreenshotCaptureTests \
-  -only-testing:MaccyTests/ScreenshotAnnotationTests \
-  -only-testing:MaccyTests/ScreenshotSelectionTests -parallel-testing-enabled NO \
+  -only-testing:MaccyTests -parallel-testing-enabled NO \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGNING_ALLOWED=YES \
   ENABLE_HARDENED_RUNTIME=NO test
 ```
@@ -358,7 +358,9 @@ Real trackpad behavior still needs manual verification.
 
 Preview tests cover the default 2-second timeout, actual image binding, pin callbacks,
 non-activating windows, and multiple-display bounds.
-Selection tests use virtual displays and injected callbacks without showing windows.
+The scrolling test opens a local WebKit window, delivers scroll events to that view only,
+and compares the exported PNG against an independent rendering of the same page.
+Selection tests use virtual displays and injected callbacks.
 They cover moving and resizing, coordinate conversion, inline annotation and immediate pinning on mouse release,
 keyboard actions, empty selections, repeated triggers, cancellation, timeouts,
 and cleanup after display changes, without reading the desktop.
@@ -419,7 +421,7 @@ Rendering uses the original `CGImage` pixel dimensions.
 Export creates a new flattened PNG without embedding the original or removable cover layers.
 Covers use the selected color at full opacity, align to whole pixels, and are drawn after all other annotations.
 Changing color opacity or adding text later cannot reveal the image beneath a cover.
-The text-recognition button runs Vision on the **flattened** image, including covers, with support for
+The text-recognition button runs Vision on the **flattened** image, including covers and any active pin crop, with support for
 English and available Chinese models. Narrow crops get a background-colored margin and are enlarged for OCR only.
 This does not change the screenshot or recover strokes outside the selected area; include whole characters when framing text.
 If the first pass finds no text, the app retries with enlarged pixels when possible and without language correction.

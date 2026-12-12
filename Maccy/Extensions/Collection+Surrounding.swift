@@ -4,31 +4,15 @@ extension Collection where Element: Equatable {
       return nil
     }
 
-    var nextIndex = index(currentIndex, offsetBy: 1)
-    while nextIndex < endIndex {
-      let item = self[nextIndex]
-      if predicate(item) {
-        return item
-      }
-      nextIndex = index(nextIndex, offsetBy: 1)
-    }
-    return nil
+    return self[index(after: currentIndex)...].first(where: predicate)
   }
 
-  func item(before: Element, where predicate: (Element) -> Bool) -> Element? {
+  func item(before: Element, where predicate: (Element) -> Bool) -> Element? where Self: BidirectionalCollection {
     guard let currentIndex = firstIndex(of: before) else {
       return nil
     }
 
-    var prevIndex = index(currentIndex, offsetBy: -1)
-    while prevIndex >= startIndex {
-      let item = self[prevIndex]
-      if predicate(item) {
-        return item
-      }
-      prevIndex = index(prevIndex, offsetBy: -1)
-    }
-    return nil
+    return self[..<currentIndex].last(where: predicate)
   }
 
   func between(from fromElement: Element, to toElement: Element, inOrder: Bool = false) -> [Element]? {

@@ -78,6 +78,22 @@ struct ScreenshotAnnotationTests {
     #expect(window.recognitionResults == nil)
   }
 
+  @Test("Resizing or deleting a mark clears recognition for the previous rendering")
+  func recognitionInvalidatedOnChange() throws {
+    let window = try editor()
+    defer { window.close() }
+    let canvas = try #require(window.canvas)
+    canvas.tool = .rectangle
+    canvas.beginMark(at: NSPoint(x: canvas.imageRect.midX, y: canvas.imageRect.midY))
+    canvas.endMark(at: NSPoint(x: canvas.imageRect.midX + 40, y: canvas.imageRect.midY + 30))
+    window.showRecognizedText("old size", message: nil)
+    #expect(canvas.resizeSelectedMark(to: 9, as: .rectangle))
+    #expect(window.recognitionResults == nil && window.recognizedText.isEmpty)
+    window.showRecognizedText("old mark", message: nil)
+    #expect(canvas.deleteSelectedMark())
+    #expect(window.recognitionResults == nil && window.recognizedText.isEmpty)
+  }
+
   @Test("Restarted OCR waits for the cancelled operation to finish")
   func recognitionRestart() async throws {
     let window = try editor()
@@ -1463,6 +1479,11 @@ struct ScreenshotAnnotationTests {
     canvas.mouseDragged(with: try event(.leftMouseDragged, start))
     canvas.mouseUp(with: try event(.leftMouseUp, start))
     #expect(canvas.pinCrop == CGRect(x: 60, y: 5, width: 60, height: 20))
+    window.recognitionOperation = { image, _ in "\(image.width) × \(image.height)" }
+    window.startRecognition(in: canvas)
+    await window.recognitionTask?.value
+    #expect(window.recognizedText == "60 × 20")
+    window.dismissRecognition()
     window.cancelOperation(nil)
     #expect(!window.isFinished && canvas.pinCrop == nil && !canvas.isCroppingPin)
 

@@ -107,7 +107,7 @@ class HistoryItem {
   }
 
   @MainActor
-  func generateTitle() -> String {
+  func generateTitle(showSpecialSymbols: Bool = Defaults[.showSpecialSymbols]) -> String {
     guard textRecognitionInput == nil else {
       return recognizedText?.removingScalarsUnsafeForTitleLayout() ?? ""
     }
@@ -117,7 +117,7 @@ class HistoryItem {
       .shortened(to: 1_000)
       .removingScalarsUnsafeForTitleLayout()
 
-    if Defaults[.showSpecialSymbols] {
+    if showSpecialSymbols {
       if let range = title.range(of: "^ +", options: .regularExpression) {
         title = title.replacingOccurrences(of: " ", with: "·", range: range)
       }
@@ -146,7 +146,7 @@ class HistoryItem {
     } else if let text = htmlData.map(ClipboardHTML.text), !text.isEmpty {
       text
     } else {
-      title
+      text ?? title
     }
   }
 
@@ -206,6 +206,7 @@ class HistoryItem {
   }
 
   var fromMaccy: Bool { contentData([.fromMaccy]) != nil }
+  @MainActor var isHostOnly: Bool { contents.contains { $0.type == Clipboard.hostOnlyType.rawValue } }
   var universalClipboard: Bool { contentData([.universalClipboard]) != nil }
 
   private var universalClipboardImage: Bool { universalClipboard && fileURLs.first?.pathExtension == "jpeg" }

@@ -14,6 +14,15 @@ struct CollectionSurroundingTests {
 
   let items = ["pin1", "pin2", "recent1", "recent2", "recent3"]
 
+  @Test("Neighbors on grapheme collections stay within their start and end indices")
+  func boundedStringNeighbors() {
+    let characters = "甲乙丙"
+    #expect(characters.item(before: "甲") { _ in true } == nil)
+    #expect(characters.item(before: "丙") { _ in false } == nil)
+    #expect(characters.item(before: "丙") { $0 != "乙" } == "甲")
+    #expect(characters.item(after: "丙") { _ in true } == nil)
+  }
+
   @Test("Nearest item other than itself", arguments: [
     ("recent1", "recent2"),
     ("recent2", "recent3"),

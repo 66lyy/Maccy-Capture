@@ -15,21 +15,46 @@ struct AppIdentityTests {
     window.title = "Private title sentinel"
     defer { window.close() }
 
+    let privateHomePath = NSHomeDirectory().appending("/Documents/private-layout.json")
     let exception = NSException(
-      name: .internalInconsistencyException, reason: "Layout failed for \(window.title)",
-      userInfo: ["DiagnosticKey": "Private value sentinel"]
+      name: .internalInconsistencyException,
+      reason: "Layout failed for \(window.title) at \(privateHomePath)",
+      userInfo: ["Private user key sentinel": ["nested": "Private value sentinel"]]
     )
     let frame = "AppKit __NSWindowGetDisplayCycleObserverForLayout_block_invoke"
-    let report = ExceptionDiagnosticText(exception, [frame])
+    let stack = [frame, "0 MyApp 0x1234 \(privateHomePath)", "1 Native 0x5678 /private/tmp/private-path-sentinel.dylib"]
+    let report = ExceptionDiagnosticText(exception, stack)
     #expect(report.contains("Exception: NSInternalInconsistencyException"))
-    #expect(report.contains("Reason: Layout failed for [redacted]"))
-    #expect(report.contains("DiagnosticKey"))
+    #expect(report.contains("Reason: Layout failed for [redacted] at ~/Documents/private-layout.json"))
+    #expect(report.contains("User info: [redacted]"))
     #expect(report.contains("NSWindow title=[redacted] frame="))
     #expect(report.contains("visible=no key=no contentView="))
     #expect(report.contains(frame))
+    #expect(report.contains("~/Documents/private-layout.json"))
+    #expect(report.contains("[path]"))
+    #expect(!report.contains(NSHomeDirectory()))
+    #expect(!report.contains("Private user key sentinel"))
     #expect(!report.contains("Private title sentinel"))
     #expect(!report.contains("Private value sentinel"))
     #expect(ExceptionDiagnosticText(exception, []).contains("Reason: [redacted outside window layout]"))
+  }
+
+  @Test("Diagnostic paths keep home-relative frames without exposing file URLs or other home folders")
+  func diagnosticPathBoundaries() {
+    let home = NSHomeDirectory()
+    let exception = NSException(name: .internalInconsistencyException, reason: nil)
+    let report = ExceptionDiagnosticText(exception, [
+      "Home \(home)/文档/layout.json", "Other \(home)-other/private-sentinel",
+      "URL FILE:///tmp/hidden-sentinel", "Temporary /private/tmp/hidden-sentinel",
+      "System /System/Library/AppKit"
+    ])
+    #expect(report.contains("Home ~/文档/layout.json"))
+    #expect(report.contains("Other [path]"))
+    #expect(report.contains("URL [file URL]"))
+    #expect(report.contains("Temporary [path]"))
+    #expect(report.contains("System /System/Library/AppKit"))
+    #expect(!report.contains("sentinel"))
+    #expect(!report.contains(home))
   }
 
   @Test("An existing screen recording grant never opens a request dialog")
@@ -58,14 +83,16 @@ struct AppIdentityTests {
 
   @Test("Permission request reentrancy cannot open a second system dialog")
   func reentrantRequest() {
+    @MainActor final class Reference { weak var value: ScreenCapturePermission? }
+    let reference = Reference()
     var requests = 0
     var nested: ScreenCapturePermission.Result?
-    var permission: ScreenCapturePermission!
-    permission = ScreenCapturePermission(preflight: { false }, request: {
+    let permission = ScreenCapturePermission(preflight: { false }, request: {
       requests += 1
-      nested = permission.authorize()
+      nested = reference.value?.authorize()
       return false
     })
+    reference.value = permission
     #expect(permission.authorize() == .requested)
     #expect(nested == .requestInProgress)
     #expect(requests == 1)
@@ -73,11 +100,12 @@ struct AppIdentityTests {
 
   @Test("An external permission change is rechecked without another request")
   func permissionChanged() {
-    var allowed = false
+    @MainActor final class Access { var allowed = false }
+    let access = Access()
     var requests = 0
-    let permission = ScreenCapturePermission(preflight: { allowed }, request: { requests += 1; return false })
+    let permission = ScreenCapturePermission(preflight: { access.allowed }, request: { requests += 1; return false })
     #expect(permission.authorize() == .requested)
-    allowed = true
+    access.allowed = true
     #expect(permission.authorize() == .granted)
     #expect(requests == 1)
   }

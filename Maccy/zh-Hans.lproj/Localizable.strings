@@ -32,5 +32,6 @@
 "toolbar_remove_paste_stack_action" = "停止粘贴堆栈";
 "history_clear_failed" = "未能清空剪贴板历史，原有记录已保留。";
 "history_delete_failed" = "未能删除所选记录，原有记录已保留。";
+"history_edit_failed" = "未能保存更改。记录可能已变动，或所选快捷键已被占用。";
 "check_for_updates" = "检查更新";
 "check_for_updates_tooltip" = "检查应用是否有新版本。";

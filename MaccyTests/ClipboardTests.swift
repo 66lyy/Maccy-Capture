@@ -36,6 +36,7 @@ extension SharedStateTests {
       image = try #require(NSImage(named: "NSInfo"))
       Defaults[.ignoreAllAppsExceptListed] = false
       Defaults[.ignoreEvents] = false
+      Defaults[.ignoreOnlyNextEvent] = false
       Defaults[.ignoreRegexp] = []
     }
 
@@ -77,6 +78,40 @@ extension SharedStateTests {
           pasteboard.setString("secret text", forType: .string)
         })
         #expect(copies.count == (ignored ? 0 : 1))
+      }
+    }
+
+    @Test("An expensive ignore pattern skips the copy instead of blocking the main thread indefinitely")
+    func ignorePatternTimeLimit() {
+      Defaults[.ignoreRegexp] = ["(a+)+$"]
+      var captured = false
+      clipboard.onNewCopy { _ in captured = true }
+      pasteboard.declareTypes([.string], owner: nil)
+      pasteboard.setString(String(repeating: "a", count: 10_000) + "!", forType: .string)
+      let start = ContinuousClock.now
+      clipboard.checkForChangesInPasteboard()
+      #expect(start.duration(to: .now) < .seconds(2))
+      #expect(!captured)
+    }
+
+    @Test("The documented one-copy preference works independently of pause")
+    func singleCopyPreference() {
+      Defaults[.ignoreOnlyNextEvent] = true
+      #expect(Clipboard.isIgnoring)
+      #expect(!clipboard.permitsHistory(types: [.string], source: "local.maccy.fixture"))
+      #expect(!Clipboard.isIgnoring)
+      #expect(clipboard.permitsHistory(types: [.string], source: "local.maccy.fixture"))
+    }
+
+    @Test("Manually resuming then pausing does not inherit one-copy mode")
+    func manualPause() {
+      Clipboard.setIgnoring(true, once: true)
+      Clipboard.setIgnoring(false)
+      Clipboard.setIgnoring(true)
+      #expect(!Defaults[.ignoreOnlyNextEvent])
+      for _ in 0..<2 {
+        #expect(!clipboard.permitsHistory(types: [.string], source: "local.maccy.fixture"))
+        #expect(Clipboard.isIgnoring)
       }
     }
 
@@ -272,6 +307,18 @@ extension SharedStateTests {
       clipboard.copyInMaccy("foo")
       #expect(pasteboard.string(forType: .string) == "foo")
       #expect(pasteboard.string(forType: .source) == NSPasteboard.PasteboardType.fromMaccy.rawValue)
+    }
+
+    @Test("Copying formatted text retains the requested local-only scope", arguments: [true, false])
+    func formattedCopy(hostOnly: Bool) throws {
+      var captured: HistoryItem?
+      clipboard.onNewCopy { captured = $0 }
+      let formatted = try #require(coloredString.rtf(from: NSRange(location: 0, length: coloredString.length),
+                                                   documentAttributes: [:]))
+      clipboard.copyInMaccy("foo", rtf: formatted, hostOnly: hostOnly)
+      #expect(captured?.isHostOnly == hostOnly)
+      #expect(pasteboard.types?.contains(Clipboard.hostOnlyType) == hostOnly)
+      #expect(pasteboard.data(forType: .rtf) == formatted)
     }
 
     @Test("Copy without formatting")

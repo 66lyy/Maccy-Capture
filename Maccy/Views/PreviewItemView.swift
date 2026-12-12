@@ -16,7 +16,7 @@ struct PreviewItemView: View {
   @Default(.formatJSON) private var formatJSON
 
   private var fullText: String { item.item.text ?? item.previewText.string }
-  private var jsonTaskID: String { "\(item.id)-\(jsonStyle.rawValue)-\(validateJSON)-\(formatJSON)" }
+  private var jsonTaskID: String { "\(item.textPreviewID)-\(jsonStyle.rawValue)-\(validateJSON)-\(formatJSON)" }
 
   @ViewBuilder
   private var plainText: some View {
@@ -46,7 +46,9 @@ struct PreviewItemView: View {
           .pickerStyle(.segmented)
           .labelsHidden()
           .frame(maxWidth: 180)
-        Button { Clipboard.shared.copyInMaccy(document.text, rtf: JSONTextView.rtf(for: document)) } label: {
+        Button {
+          Clipboard.shared.copyInMaccy(document.text, rtf: JSONTextView.rtf(for: document), hostOnly: item.item.isHostOnly)
+        } label: {
           Text("CopyFormattedJSON", tableName: "PreviewItemView")
         }
         .glassButtonStyle()
@@ -92,7 +94,7 @@ struct PreviewItemView: View {
             guard !Task.isCancelled else { return }
             jsonResult = result
           }
-          .onChange(of: item.id) {
+          .onChange(of: item.textPreviewID) {
             jsonResult = nil
             validateJSON = false
           }
