@@ -345,6 +345,32 @@ final class UpdateUserDriver: SPUStandardUserDriver, UpdateCheckProgress {
     showUpdaterError(error, acknowledgement: {})
   }
 
+  override func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+    let item = (error as NSError).userInfo[SPULatestAppcastItemFoundKey] as? SUAppcastItem
+    guard #available(macOS 27, *), item?.releaseNotesURL == nil, item?.fullReleaseNotesURL == nil,
+          item?.infoURL == nil else {
+      super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+      return
+    }
+    showResult(error, style: .informational, acknowledgement: acknowledgement)
+  }
+
+  override func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+    guard #available(macOS 27, *) else {
+      super.showUpdaterError(error, acknowledgement: acknowledgement)
+      return
+    }
+    showResult(error, style: .warning, acknowledgement: acknowledgement)
+  }
+
+  private func showResult(_ error: Error, style: NSAlert.Style, acknowledgement: () -> Void) {
+    dismissUpdateInstallation()
+    let alert = NSAlert(error: error)
+    alert.alertStyle = style
+    alert.runFocusedModal()
+    acknowledgement()
+  }
+
   override func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
     guard let pending = pendingCheck else {
       super.showUserInitiatedUpdateCheck(cancellation: cancellation)

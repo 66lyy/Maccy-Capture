@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 @Suite(.serialized)
-struct AppIdentityTests {
+struct ExceptionDiagnosticsTests {
   @Test("Exception diagnostics describe windows without exposing their private titles or user-info values")
   func exceptionReportPrivacy() {
     let window = NSWindow(
@@ -15,48 +15,98 @@ struct AppIdentityTests {
     window.title = "Private title sentinel"
     defer { window.close() }
 
-    let privateHomePath = NSHomeDirectory().appending("/Documents/private-layout.json")
     let exception = NSException(
       name: .internalInconsistencyException,
-      reason: "Layout failed for \(window.title) at \(privateHomePath)",
+      reason: "Layout failed for \(window.title) in layout detail sentinel",
       userInfo: ["Private user key sentinel": ["nested": "Private value sentinel"]]
     )
     let frame = "AppKit __NSWindowGetDisplayCycleObserverForLayout_block_invoke"
-    let stack = [frame, "0 MyApp 0x1234 \(privateHomePath)", "1 Native 0x5678 /private/tmp/private-path-sentinel.dylib"]
-    let report = ExceptionDiagnosticText(exception, stack)
+    let report = ExceptionDiagnosticText(exception, [frame, "0 MyApp 0x1234 /tmp/diagnostic-fixture"])
     #expect(report.contains("Exception: NSInternalInconsistencyException"))
-    #expect(report.contains("Reason: Layout failed for [redacted] at ~/Documents/private-layout.json"))
-    #expect(report.contains("User info: [redacted]"))
+    #expect(report.contains("Reason: Window display-cycle layout failure (details redacted)"))
+    #expect(report.contains("User info: count=1; unknown=1"))
     #expect(report.contains("NSWindow title=[redacted] frame="))
     #expect(report.contains("visible=no key=no contentView="))
     #expect(report.contains(frame))
-    #expect(report.contains("~/Documents/private-layout.json"))
-    #expect(report.contains("[path]"))
-    #expect(!report.contains(NSHomeDirectory()))
-    #expect(!report.contains("Private user key sentinel"))
-    #expect(!report.contains("Private title sentinel"))
-    #expect(!report.contains("Private value sentinel"))
-    #expect(ExceptionDiagnosticText(exception, []).contains("Reason: [redacted outside window layout]"))
-  }
-
-  @Test("Diagnostic paths keep home-relative frames without exposing file URLs or other home folders")
-  func diagnosticPathBoundaries() {
-    let home = NSHomeDirectory()
-    let exception = NSException(name: .internalInconsistencyException, reason: nil)
-    let report = ExceptionDiagnosticText(exception, [
-      "Home \(home)/文档/layout.json", "Other \(home)-other/private-sentinel",
-      "URL FILE:///tmp/hidden-sentinel", "Temporary /private/tmp/hidden-sentinel",
-      "System /System/Library/AppKit"
-    ])
-    #expect(report.contains("Home ~/文档/layout.json"))
-    #expect(report.contains("Other [path]"))
-    #expect(report.contains("URL [file URL]"))
-    #expect(report.contains("Temporary [path]"))
-    #expect(report.contains("System /System/Library/AppKit"))
+    #expect(report.contains("0 MyApp 0x1234 [path]"))
     #expect(!report.contains("sentinel"))
-    #expect(!report.contains(home))
+    #expect(!report.contains("diagnostic-fixture"))
+    #expect(ExceptionDiagnosticText(exception, []).contains("Reason: [redacted]"))
   }
 
+  @Test("Diagnostics retain stack symbols but redact paths and custom exception names")
+  func diagnosticPathBoundaries() {
+    let exception = NSException(name: NSExceptionName("exception name sentinel"), reason: nil)
+    let report = ExceptionDiagnosticText(exception, [
+      "Home /Users/example-fixture/hidden sentinel/layout.json", "Relative ~/Documents/hidden sentinel",
+      "URL FILE:///tmp/hidden-sentinel", "Temporary /private/tmp/hidden-sentinel",
+      "System /System/Library/AppKit", "AppKit NSPerformVisuallyAtomicChange + 128"
+    ])
+    #expect(report.contains("Exception: [custom exception]"))
+    #expect(report.contains("Home [path]"))
+    #expect(report.contains("Relative [path]"))
+    #expect(report.contains("URL [path]"))
+    #expect(report.contains("Temporary [path]"))
+    #expect(report.contains("System [path]"))
+    #expect(report.contains("AppKit NSPerformVisuallyAtomicChange + 128"))
+    #expect(!report.contains("sentinel"))
+    #expect(!report.contains("example-fixture"))
+  }
+
+  @Test("Nil and empty diagnostic dictionaries have no fields")
+  func emptyUserInfo() {
+    for info: [AnyHashable: Any]? in [nil, [:]] {
+      let exception = NSException(name: .invalidArgumentException, reason: nil, userInfo: info)
+      #expect(ExceptionDiagnosticText(exception, []).contains("Reason: (none)\nUser info: (none)\n"))
+    }
+  }
+
+  @Test("System errors retain domain and code but not nested descriptions or custom keys")
+  func underlyingError() {
+    let error = NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: [
+      NSLocalizedDescriptionKey: "nested sentinel", NSFilePathErrorKey: "/tmp/sentinel"
+    ])
+    let exception = NSException(name: .invalidArgumentException, reason: "reason sentinel", userInfo: [
+      NSUnderlyingErrorKey: error, NSLocalizedDescriptionKey: "top sentinel", "key sentinel": "value sentinel",
+      NSURLErrorKey: URL(fileURLWithPath: "/tmp/sentinel")
+    ])
+    let report = ExceptionDiagnosticText(exception, [])
+    #expect(report.contains("User info: count=4; \(NSUnderlyingErrorKey)=NSError(domain=NSCocoaErrorDomain, code=512)"))
+    #expect(report.contains("\(NSLocalizedDescriptionKey)=string"))
+    #expect(report.contains("\(NSURLErrorKey)=URL"))
+    #expect(report.contains("unknown=1"))
+    #expect(!report.contains("sentinel"))
+  }
+
+  @Test("Custom error domains, codes, collection elements and numeric values are not recorded")
+  func restrictedFields() {
+    let error = NSError(domain: "sentinel", code: 7654321)
+    let exception = NSException(name: .invalidArgumentException, reason: nil, userInfo: [
+      NSUnderlyingErrorKey: error, NSMultipleUnderlyingErrorsKey: [error, error],
+      NSDebugDescriptionErrorKey: ["sentinel": "sentinel"], NSFilePathErrorKey: 7654321
+    ])
+    let report = ExceptionDiagnosticText(exception, [])
+    #expect(report.contains("\(NSUnderlyingErrorKey)=NSError(other)"))
+    #expect(report.contains("\(NSMultipleUnderlyingErrorsKey)=array(count=2)"))
+    #expect(report.contains("\(NSDebugDescriptionErrorKey)=dictionary(count=1)"))
+    #expect(report.contains("\(NSFilePathErrorKey)=number"))
+    #expect(!report.contains("sentinel") && !report.contains("7654321"))
+  }
+
+  @Test("Off-main layout diagnostics do not enumerate windows or include an unchecked title")
+  func backgroundReport() async {
+    let report = await Task.detached {
+      let exception = NSException(name: .internalInconsistencyException, reason: "title sentinel")
+      return ExceptionDiagnosticText(exception, ["AppKit __NSWindowGetDisplayCycleObserverForLayout"])
+    }.value
+    #expect(report.contains("(unavailable off the main thread)"))
+    #expect(!report.contains("sentinel"))
+  }
+}
+
+@MainActor
+@Suite(.serialized)
+struct AppIdentityTests {
   @Test("An existing screen recording grant never opens a request dialog")
   func existingGrant() {
     var requests = 0

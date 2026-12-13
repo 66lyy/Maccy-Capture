@@ -36,9 +36,24 @@ class UpdateFeedTests(unittest.TestCase):
         if scenario == 'wrong-archive-hash':
             metadata['sha256'] = '0' * 64
         (dist / 'UPDATE-METADATA.json').write_text(json.dumps(metadata))
+        if scenario in ('appcast', 'changed-appcast'):
+            (dist / 'capture-appcast.xml').write_text('<rss/>')
         checksums = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
                             for path in sorted(dist.iterdir()) if scenario != 'missing-dmg-hash' or path != disk_image)
-        (dist / 'SHA256SUMS.txt').write_text(checksums)
+        if scenario == 'duplicate':
+            checksums += checksums.splitlines(keepends=True)[0]
+        elif scenario == 'extra':
+            checksums += f'{hashlib.sha256(b"other").hexdigest()}  other.txt\n'
+            (dist / 'other.txt').write_bytes(b'other')
+        elif scenario == 'malformed':
+            checksums = checksums.replace('  ', ' ', 1)
+        if scenario != 'missing-manifest':
+            (dist / 'SHA256SUMS.txt').write_text(checksums)
+        changed = {'changed-dmg': disk_image, 'changed-build': dist / 'BUILD-INFO.txt',
+                   'changed-metadata': dist / 'UPDATE-METADATA.json', 'changed-appcast': dist / 'capture-appcast.xml'}
+        if scenario in changed:
+            with changed[scenario].open('ab') as target:
+                target.write(b' ')
         if corrupt:
             self.archive.write_bytes(b'corrupt')
 
@@ -87,7 +102,13 @@ case "$1:$2" in
   release:upload)
     name="$(basename "$4")"
     if [[ "$FIXTURE_SCENARIO" == incomplete && "$name" == SHA256SUMS.txt ]]; then exit 0; fi
+    if [[ "$FIXTURE_SCENARIO" == replaced-during-upload && "$name" == *.dmg ]]; then
+      echo 'changed' >> "$4"
+      shasum -a 256 "${name%.dmg}.zip" "$name" BUILD-INFO.txt UPDATE-METADATA.json > SHA256SUMS.txt
+    fi
     digest="sha256:$(shasum -a 256 "$4" | cut -d ' ' -f 1)"
+    if [[ "$FIXTURE_SCENARIO" == wrong-upload && "$name" == SHA256SUMS.txt ]]; then digest='sha256:wrong'; fi
+    if [[ "$FIXTURE_SCENARIO" == changed-during-upload && "$name" == *.dmg ]]; then echo 'changed' >> "$4"; fi
     jq --arg name "$name" --arg digest "$digest" '(.assets | length) as $n | .assets += [{"id": (123 + $n), "name": $name, "state": "uploaded", "digest": $digest}]' \
       "$RUNNER_TEMP/stable-release.json" > "$RUNNER_TEMP/stable-release.next.json"
     mv "$RUNNER_TEMP/stable-release.next.json" "$RUNNER_TEMP/stable-release.json";;
@@ -123,6 +144,46 @@ esac
         self.assertEqual(commands.count('sleep 30'), 2)
         self.assertEqual(commands.count('release create'), 1)
         self.assertEqual(commands.count('release edit'), 1)
+        self.assertEqual(result.stdout.count('BUILD-INFO.txt: OK'), 2)
+        self.assertIn('capture-appcast.xml: OK', result.stdout)
+
+    def test_stable_requires_the_original_manifest_before_creating_a_draft(self):
+        for scenario in ('missing-manifest', 'duplicate', 'extra', 'malformed', 'changed-dmg',
+                         'changed-build', 'changed-metadata', 'changed-appcast'):
+            with self.subTest(scenario=scenario):
+                fixture = UpdateFeedTests()
+                fixture.setUp()
+                self.addCleanup(fixture.doCleanups)
+                result, commands = fixture.run_stable([[fixture.build_run()]], scenario=scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('release create', commands)
+                self.assertNotIn('release upload', commands)
+                self.assertNotIn('release edit', commands)
+
+    def test_stable_rechecks_the_appcast_when_resuming(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='appcast')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('capture-appcast.xml: OK'), 2)
+        self.assertIn('release edit', commands)
+
+    def test_local_changes_during_upload_cannot_be_blessed_by_new_checksums(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='changed-during-upload')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(commands.count('release upload'), 4)
+        self.assertNotIn('release edit', commands)
+
+    def test_stable_keeps_verified_checksums_when_local_files_are_replaced(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='replaced-during-upload')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('.dmg: FAILED', result.stdout)
+        self.assertEqual(commands.count('release upload'), 4)
+        self.assertNotIn('release edit', commands)
+
+    def test_stable_rejects_mismatched_uploaded_digests(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='wrong-upload')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('checksum mismatch for SHA256SUMS.txt', result.stderr)
+        self.assertNotIn('release edit', commands)
 
     def test_stable_times_out_when_build_never_appears(self):
         result, commands = self.run_stable([[]])

@@ -271,6 +271,27 @@ struct ScreenshotCaptureTests {
     #expect(!stitcher.isTracking && stitcher.pixels == stitched)
   }
 
+  @Test("A changing fixed header tolerates only one raster boundary row and preserves every body pixel",
+        arguments: [false, true], [1, 2])
+  func scrollingHoverBoundary(up: Bool, edgeRows: Int) {
+    let width = 8, height = 96, shift = 6, stride = width * 4
+    let page = (0..<(height + shift)).flatMap { scrollingFrame($0).prefix(stride) }
+    var upper = Array(page.prefix(height * stride))
+    var lower = Array(page.suffix(height * stride))
+    let header = Array(repeating: UInt8(100), count: shift * stride)
+    upper.replaceSubrange(0..<header.count, with: header)
+    lower.replaceSubrange(0..<header.count, with: Array(repeating: UInt8(200), count: header.count))
+    upper.replaceSubrange(((height - edgeRows) * stride)..<upper.count,
+                          with: Array(repeating: UInt8(0), count: edgeRows * stride))
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 200)
+    let first = up ? lower : upper
+    stitcher.append(rgba: first)
+    let changed = stitcher.append(rgba: up ? upper : lower, awaitingScrollSettlement: true)
+    #expect(changed == (edgeRows == 1))
+    #expect(stitcher.isTracking == changed)
+    #expect(stitcher.pixels == (changed ? header + page.dropFirst(header.count) : first))
+  }
+
   @Test("Removing a scrollbar does not reveal its stale pixels in already stored rows",
         arguments: [false, true], [false, true])
   func scrollingHistoricalScrollbarCrop(fileBacked: Bool, upward: Bool) throws {
@@ -1242,8 +1263,72 @@ struct ScreenshotCaptureTests {
     #expect(!stitcher.isLost && !stitcher.isTracking)
     stitcher.prepareForAutoScroll()
     #expect(!stitcher.isLost && !stitcher.isTracking)
+    stitcher.append(rgba: scrollingFrame(120), awaitingScrollSettlement: true)
+    #expect(stitcher.appendResult == .unmatched && !stitcher.isTracking && stitcher.pixels == saved)
     stitcher.append(rgba: scrollingFrame(48), awaitingScrollSettlement: true)
     #expect(stitcher.isTracking && stitcher.pixels == saved + scrollingFrame(48).suffix(4 * 32))
+  }
+
+  @Test("An unresolved mid-run gap blocks export until a saved position is found", arguments: [false, true])
+  func scrollingMiddleGap(up: Bool) async throws {
+    func frame(_ offset: Int) throws -> CGImage {
+      var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 800)
+      source.append(rgba: scrollingFrame(offset))
+      return try #require(source.image)
+    }
+    let processor = ScrollingScreenshotProcessor()
+    let start = ContinuousClock.now
+    let delta = up ? -4 : 4
+    var expected = scrollingFrame(64)
+    for step in 0...3 {
+      let offset = 64 + step * delta
+      let update = try await processor.append(frame(offset), refreshPreview: false, maximumPixels: 1600,
+        startsAutoScroll: step == 0, automaticScroll: true, now: start + .seconds(step))
+      try #require(update.isTracking && update.height == 24 + 4 * step)
+      if step > 0 {
+        expected = up ? Array(scrollingFrame(offset).prefix(128)) + expected : expected + scrollingFrame(offset).suffix(128)
+      }
+    }
+    for instant in [4000, 4050, 4500] {
+      let rejected = try await processor.append(frame(150), refreshPreview: false, maximumPixels: 1600,
+        automaticScroll: true, now: start + .milliseconds(instant))
+      #expect(rejected.appendResult == .unmatched && !rejected.isTracking && rejected.warning == .lostTrack)
+    }
+    let blocked = try await processor.append(frame(64 + 4 * delta), refreshPreview: false, maximumPixels: 1600,
+      automaticScroll: true, now: start + .seconds(5))
+    #expect(!blocked.isTracking && blocked.height == 36)
+    await #expect(throws: ScrollingScreenshotProcessor.Failure.unresolvedGap) { try await processor.export() }
+    let preview = try #require(try await processor.editingPreview())
+    #expect(!preview.isTracking && preview.warning == .lostTrack)
+    #expect(try scrollingImagePixels(#require(preview.thumbnail)) == expected)
+    let recovered = try await processor.append(frame(64 + 3 * delta), refreshPreview: false, maximumPixels: 1600,
+      startsAutoScroll: true, automaticScroll: true, now: start + .seconds(6))
+    #expect(recovered.appendResult == .reanchored && recovered.isTracking && recovered.matchedShift == nil)
+    let finalOffset = 64 + 4 * delta
+    let resumed = try await processor.append(frame(finalOffset), refreshPreview: false, maximumPixels: 1600,
+      automaticScroll: true, now: start + .seconds(7))
+    #expect(resumed.height == 40 && resumed.isTracking)
+    let result = try #require(try await processor.export())
+    expected = up ? Array(scrollingFrame(finalOffset).prefix(128)) + expected : expected + scrollingFrame(finalOffset).suffix(128)
+    #expect(try scrollingImagePixels(result.image) == expected)
+  }
+
+  @Test("A missing or resized capture is not a valid automatic step", arguments: [false, true])
+  func scrollingMissingFrame(resized: Bool) async throws {
+    var source = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 800)
+    source.append(rgba: scrollingFrame(12))
+    let image = try #require(source.image)
+    let processor = ScrollingScreenshotProcessor()
+    _ = try await processor.append(image, refreshPreview: true, maximumPixels: 800)
+    let failure = try await processor.append(resized ? image.cropping(to: CGRect(x: 0, y: 0, width: 7, height: 23)) : nil,
+      refreshPreview: false, maximumPixels: 800, automaticScroll: true)
+    #expect(failure.appendResult == .invalid && !failure.isTracking && failure.warning == .lostTrack)
+    #expect(failure.matchedShift == nil && failure.height == 24)
+    await #expect(throws: ScrollingScreenshotProcessor.Failure.unresolvedGap) { try await processor.export() }
+    let recovered = try await processor.append(image, refreshPreview: false, maximumPixels: 800)
+    #expect(recovered.isTracking && recovered.warning == .normal)
+    let output = try #require(try await processor.export())
+    #expect(try scrollingImagePixels(output.image) == scrollingFrame(12))
   }
 
   @Test("Automatic scrolling exposes a warning on the first unmatched frame and clears it after a verified join")

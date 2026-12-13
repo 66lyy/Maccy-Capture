@@ -38,12 +38,19 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   var searchQuery: String = "" {
     didSet(previousSearchQuery) {
       guard searchQuery != previousSearchQuery else { return }
+      if searchQuery.isEmpty {
+        throttler.cancel()
+        searchSelectionPolicy = searchClearSelectionPolicy
+        updateSearchResults()
+        return
+      }
       searchTask?.cancel()
       searchGeneration &+= 1
-      let query = searchQuery
+      searchSelectionPolicy = .first
+      let generation = searchGeneration
       throttler.throttle { [weak self] in
-        guard let self, query == searchQuery else { return }
-        updateSearchResults(selection: .first)
+        guard let self, generation == searchGeneration else { return }
+        updateSearchResults()
       }
     }
   }
@@ -71,6 +78,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   @ObservationIgnored private var searchTask: Task<Void, Never>?
   @ObservationIgnored private var searchGeneration = 0
   @ObservationIgnored private var searchSelectionPolicy: SearchSelectionPolicy = .preserve
+  @ObservationIgnored private var searchClearSelectionPolicy: SearchSelectionPolicy = .first
   private let sorter = Sorter()
   private let throttler = Throttler(minimumDelay: 0.2)
   private let pinManager = PinManager()
@@ -229,10 +237,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     }
 
     updateShortcuts()
-    // Ensure that panel size is proper *after* loading all items.
-    Task {
-      AppState.shared.popup.needsResize = true
-    }
   }
 
   @MainActor
@@ -245,6 +249,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
 
   @MainActor
   func insertIntoStorage(_ item: HistoryItem) throws {
+    try Storage.shared.requireWritableStore()
     logger.info("Saving history item")
     if item.modelContext == nil {
       Storage.shared.context.insert(item)
@@ -322,7 +327,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     } else {
       updateSearchResults()
     }
-    AppState.shared.popup.needsResize = true
     if saveToStorage {
       do {
         try insertIntoStorage(item)
@@ -340,6 +344,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   private func persistChanges(operation: String, _ stage: (ModelContext) throws -> Void) throws {
     let context = Storage.shared.context
     do {
+      try Storage.shared.requireWritableStore()
       if context.hasChanges { try context.save() }
       do {
         try context.transaction {
@@ -383,6 +388,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       for orphan in try context.fetch(orphaned) { context.delete(orphan) }
       for item in try context.fetch(descriptor) { context.delete(item) }
     }
+    throttler.cancel()
     searchTask?.cancel()
     searchGeneration &+= 1
     searchSelectionPolicy = .preserve
@@ -404,7 +410,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     if self === Self.shared { AppState.shared.navigator.select() }
     Clipboard.shared.clear()
     AppState.shared.popup.close()
-    AppState.shared.popup.needsResize = true
   }
 
   @MainActor
@@ -416,7 +421,7 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
   func reportDeleteFailure() {
     let alert = NSAlert()
     alert.messageText = NSLocalizedString("history_delete_failed", comment: "")
-    alert.runModal()
+    alert.runFocusedModal()
   }
 
   func deletePersisted(_ rows: [HistoryItemDecorator]) throws {
@@ -432,7 +437,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       AppState.shared.navigator.select()
     }
     updateUnpinnedShortcuts()
-    AppState.shared.popup.needsResize = true
   }
 
   private func removeRow(_ item: HistoryItemDecorator, pin: String?) {
@@ -655,10 +659,13 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       allUnpinnedItems.removeAll { $0 == item }
     }
 
+    let previousPolicy = searchClearSelectionPolicy
+    searchClearSelectionPolicy = .preserve
+    defer { searchClearSelectionPolicy = previousPolicy }
     searchQuery = ""
     updateUnpinnedShortcuts()
     if item.isUnpinned {
-      AppState.shared.navigator.scrollTarget = item.id
+      AppState.shared.navigator.scroll(to: item.id)
     }
   }
 
@@ -709,7 +716,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
       row.invalidateTextPreview()
     }
     if !searchQuery.isEmpty { updateSearchResults() }
-    AppState.shared.popup.needsResize = true
   }
 
   @MainActor
@@ -813,7 +819,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
         AppState.shared.navigator.select(item: firstUnpinnedItem)
       }
       searchSelectionPolicy = .preserve
-      AppState.shared.popup.needsResize = true
       return
     }
     let pinned = allPinnedItems
@@ -844,7 +849,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
         }
       }
       searchSelectionPolicy = .preserve
-      AppState.shared.popup.needsResize = true
       searchTask = nil
     }
   }
@@ -927,7 +931,6 @@ class History: ItemsContainer { // swiftlint:disable:this type_body_length
     if !searchQuery.isEmpty {
       let hadResults = !items.isEmpty
       updateSearchResults(selection: hadResults ? .preserve : .firstIfAvailable)
-      AppState.shared.popup.needsResize = true
     }
     do {
       try context.save()

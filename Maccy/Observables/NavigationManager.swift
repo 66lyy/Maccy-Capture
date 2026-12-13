@@ -18,7 +18,8 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     }
   }
 
-  var scrollTarget: UUID?
+  private(set) var scrollRequest = 0
+  private(set) var scrollTarget: UUID?
   var leadSelection: UUID? {
     if let item = leadHistoryItem {
       return item.id
@@ -51,7 +52,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
       let preview = AppState.shared.preview
       if preview.state.isOpen && (oldValue?.item.modelContext == nil ||
           (oldValue?.hasImage == true) != (leadHistoryItem?.hasImage == true)) {
-        AppState.shared.popup.needsResize = true
+        AppState.shared.popup.requestResize()
       }
       if leadHistoryItem != nil {
         preview.resetAutoOpenSuppression()
@@ -93,8 +94,9 @@ class NavigationManager { // swiftlint:disable:this type_body_length
 
   var isFirstItemHighlighted: Bool { history.firstVisibleItem == leadHistoryItem }
 
-  private func scroll(to id: UUID?, item: HistoryItemDecorator? = nil) {
+  func scroll(to id: UUID?) {
     scrollTarget = id
+    scrollRequest &+= 1
   }
 
   func select(id: UUID) {
@@ -110,7 +112,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
   func select(item: HistoryItemDecorator? = nil, footerItem: FooterItem? = nil) {
     withTransaction(Transaction()) {
       selectWithoutScrolling(item: item, footerItem: footerItem)
-      scroll(to: item?.id, item: item)
+      scroll(to: item?.id)
     }
   }
 
@@ -121,7 +123,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     selection = Selection(items: current)
     if let previousLead {
       leadHistoryItem = resolve(previousLead) ?? current.last
-      if scrollTarget == previousLead.id { scrollTarget = leadHistoryItem?.id }
+      if scrollTarget == previousLead.id { scroll(to: leadHistoryItem?.id) }
     }
     if current.isEmpty { isManualMultiSelect = false }
   }
@@ -147,7 +149,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     withTransaction(Transaction()) {
       selection = newSelectionState
       leadHistoryItem = newLeadItem
-      scrollTarget = leadSelection
+      scroll(to: leadSelection)
     }
   }
 
@@ -177,7 +179,7 @@ class NavigationManager { // swiftlint:disable:this type_body_length
     withTransaction(Transaction()) {
       selection = newSelectionState
       leadHistoryItem = toItem
-      scrollTarget = leadSelection
+      scroll(to: leadSelection)
     }
   }
 

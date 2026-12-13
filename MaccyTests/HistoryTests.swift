@@ -140,6 +140,22 @@ extension SharedStateTests {
       #expect(history.pinnedItems == [hidden])
     }
 
+    @Test("Clearing a pending search cannot replace a subsequent selection after reload")
+    func clearedFilterRespectsNewSelection() async throws {
+      let navigator = AppState.shared.navigator
+      defer { navigator.select() }
+      let selected = history.add(historyItem("selected"))
+      history.add(historyItem("recent"))
+      history.searchQuery = "recent"
+      history.searchQuery = ""
+      navigator.select(item: selected)
+      try await history.load()
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      #expect(navigator.leadHistoryItem?.item === selected.item)
+      #expect(navigator.selection.items.map(\.title) == ["selected"])
+    }
+
     @Test("Selection and paste stack follow replacement, reload and eviction", arguments: [true, false])
     func liveSelection(pinned: Bool) async throws {
       let navigator = AppState.shared.navigator
@@ -996,6 +1012,8 @@ extension SharedStateTests {
         Issue.record("The storage save error was swallowed")
         return
       }
+      #expect(!Storage.shared.context.hasChanges)
+      #expect(history.items.isEmpty)
       #expect(presented)
       #expect(Clipboard.shared.pasteboard.data(forType: .png) == data)
     }
@@ -1338,9 +1356,10 @@ extension SharedStateTests {
     }
 
     @Test("A failed change retains the visible row, selection, clipboard and persistent record",
-          arguments: ["delete", "clear", "clearAll", "edit"])
+          arguments: ["delete", "clear", "clearAll", "edit", "text", "copy"])
     func clearFailure(operation: String) async throws {
       let original = Storage.shared.container
+      let history = History()
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
       let url = directory.appendingPathComponent("Fixture.sqlite")
@@ -1349,12 +1368,12 @@ extension SharedStateTests {
         Defaults[.clearSystemClipboard] = savedClear
         AppState.shared.navigator.select()
         Storage.shared.container = original
-        history.clearAll()
         try? FileManager.default.removeItem(at: directory)
       }
       do {
         let writable = try ModelContainer(for: HistoryItem.self, configurations: ModelConfiguration(url: url))
-        let record = HistoryItem()
+        let record = HistoryItem(contents: [HistoryItemContent(type: NSPasteboard.PasteboardType.string.rawValue,
+                                                              value: Data("Fixture text".utf8))])
         record.title = "Retained fixture"
         writable.mainContext.insert(record)
         try writable.mainContext.save()
@@ -1362,17 +1381,30 @@ extension SharedStateTests {
       Storage.shared.container = try ModelContainer(for: HistoryItem.self, configurations: ModelConfiguration(url: url, allowsSave: false))
       try await history.load()
       let row = try #require(history.firstUnpinnedItem)
+      #expect(!Storage.shared.context.hasChanges)
       AppState.shared.navigator.select(item: row)
       Defaults[.clearSystemClipboard] = true
       let board = Clipboard.shared.pasteboard
       board.clearContents()
       board.setString("Fixture", forType: .string)
-      #expect(throws: (any Error).self) {
-        if operation == "delete" { try history.deletePersisted([row]) }
-        else if operation == "edit" { try history.edit(row, title: "changed", pin: history.availablePins.first) }
-        else { try history.clearPersisted(includingPinned: operation == "clearAll") }
+      if operation == "copy" {
+        let clipboard = Clipboard(pasteboard: board, sourceIdentifier: { "local.maccy.fixture" })
+        clipboard.onNewCopy { _ in Issue.record("A copy was added to read-only history") }
+        board.clearContents()
+        board.setString("Fixture", forType: .string)
+        clipboard.checkForChangesInPasteboard()
+      } else {
+        #expect(throws: CocoaError(.fileWriteNoPermission)) {
+          if operation == "delete" { try history.deletePersisted([row]) }
+          else if operation == "edit" { try history.edit(row, title: "changed", pin: history.availablePins.first) }
+          else if operation == "text" { try history.edit(row, title: "new", text: "changed") }
+          else { try history.clearPersisted(includingPinned: operation == "clearAll") }
+        }
       }
+      await Task.yield()
+      #expect(!Storage.shared.context.hasChanges)
       #expect(row.title == "Retained fixture" && row.item.title == row.title)
+      #expect(row.item.contents.first?.value == Data("Fixture text".utf8))
       #expect(row.item.pin == nil && Defaults[.pinOrder].pins.isEmpty)
       #expect(history.firstUnpinnedItem === row)
       #expect(AppState.shared.navigator.selection.first === row)
@@ -1479,6 +1511,75 @@ extension SharedStateTests {
 
       #expect(history.pinnedItems == [item])
       #expect(Defaults[.pinOrder].pins == [item.item.pin].compactMap { $0 })
+    }
+
+    @Test("Pinning and unpinning a search result preserve the selection used by Return", arguments: [false, true])
+    func pinningSearchKeepsSelection(wasPinned: Bool) async throws {
+      let navigator = AppState.shared.navigator
+      let mode = Defaults[.searchMode]
+      Defaults[.searchMode] = .exact
+      defer {
+        Defaults[.searchMode] = mode
+        history.searchQuery = ""
+        navigator.select()
+      }
+      let selected = history.add(historyItem("selected fixture"))
+      if wasPinned { history.togglePin(selected) }
+      history.add(historyItem("unrelated fixture"))
+      history.searchQuery = "selected"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      try #require(navigator.selection.first === selected)
+
+      history.togglePin(selected)
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+
+      #expect(history.searchQuery.isEmpty)
+      #expect(selected.isPinned != wasPinned)
+      #expect(navigator.selection.items == [selected])
+      #expect(navigator.leadHistoryItem === selected)
+      let changeCount = Clipboard.shared.changeCount
+      defer { Clipboard.shared.changeCount = changeCount }
+      AppState.shared.select(flags: [])
+      #expect(Clipboard.shared.pasteboard.string(forType: .string) == "selected fixture")
+    }
+
+    @Test("Pinning preserves other selected rows and cancels pending filters", arguments: ["other", "multiple", "pending"])
+    func pinningPreservesSelection(state: String) async throws {
+      let navigator = AppState.shared.navigator
+      let mode = Defaults[.searchMode]
+      Defaults[.searchMode] = .exact
+      defer {
+        Defaults[.searchMode] = mode
+        history.searchQuery = ""
+        navigator.select()
+      }
+      let selected = history.add(historyItem("selected fixture"))
+      let other = history.add(historyItem("other fixture"))
+      history.add(historyItem("latest fixture"))
+      history.searchQuery = "fixture"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      navigator.select(item: selected)
+      if state == "multiple" { navigator.addToSelection(item: other) }
+      if state == "pending" { history.searchQuery = "unmatched pending query" }
+      let selection = navigator.selection.items
+      let lead = navigator.leadHistoryItem
+
+      history.togglePin(state == "other" ? other : selected)
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+
+      #expect(history.searchQuery.isEmpty)
+      #expect(navigator.selection.items == selection)
+      #expect(navigator.leadHistoryItem === lead)
+      history.searchQuery = "fixture"
+      try await Task.sleep(for: .milliseconds(300))
+      await history.waitForSearch()
+      navigator.select(item: selected)
+      history.searchQuery = ""
+      #expect(navigator.leadHistoryItem === history.firstUnpinnedItem)
     }
 
     @Test("Pins without a free key get no shortcuts")

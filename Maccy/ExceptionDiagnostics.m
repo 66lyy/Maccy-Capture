@@ -45,43 +45,70 @@ static NSString *SafeTitle(NSString *title) {
   return @"[redacted]";
 }
 
-static NSString *SanitizeDiagnosticText(NSString *text) {
-  static NSRegularExpression *fileURLs;
-  static NSRegularExpression *homeDirectory;
-  static NSRegularExpression *absolutePaths;
+static NSString *SanitizeStackFrame(NSString *frame) {
+  static NSRegularExpression *paths;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    fileURLs = [NSRegularExpression regularExpressionWithPattern:@"file://[^\\s)\\]]+"
-      options:NSRegularExpressionCaseInsensitive error:NULL];
-    NSString *home = NSHomeDirectory();
-    if (home.length > 1) {
-      NSString *pattern = [NSString stringWithFormat:@"(?<![\\w.~-])%@(?=/|[\\s)\\]]|$)",
-        [NSRegularExpression escapedPatternForString:home]];
-      homeDirectory = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:NULL];
-    }
-    absolutePaths = [NSRegularExpression regularExpressionWithPattern:@"(?<![\\w.~-])/(?!System/|usr/)[^\\s)\\]]+"
+    paths = [NSRegularExpression regularExpressionWithPattern:@"(?i:file://)|(?<![\\w.~/-])(?:~/|/)"
       options:0 error:NULL];
   });
+  NSRange path = [paths rangeOfFirstMatchInString:frame options:0 range:NSMakeRange(0, frame.length)];
+  if (path.location == NSNotFound) return frame;
+  return [[frame substringToIndex:path.location] stringByAppendingString:@"[path]"];
+}
 
-  NSMutableString *safe = [text mutableCopy];
-  [fileURLs replaceMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"[file URL]"];
-  [homeDirectory replaceMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"~"];
-  [absolutePaths replaceMatchesInString:safe options:0 range:NSMakeRange(0, safe.length) withTemplate:@"[path]"];
-  return safe;
+static NSString *DiagnosticExceptionName(NSString *name) {
+  for (NSString *knownName in @[NSGenericException, NSRangeException, NSInvalidArgumentException,
+                                NSInternalInconsistencyException, NSMallocException, NSUndefinedKeyException]) {
+    if ([knownName isEqualToString:name]) return knownName;
+  }
+  return @"[custom exception]";
+}
+
+static NSString *DiagnosticValueSummary(id value) {
+  if ([value isKindOfClass:NSError.class]) {
+    NSError *error = value;
+    for (NSString *domain in @[NSCocoaErrorDomain, NSURLErrorDomain, NSPOSIXErrorDomain, NSOSStatusErrorDomain]) {
+      if ([domain isEqualToString:error.domain]) {
+        return [NSString stringWithFormat:@"NSError(domain=%@, code=%ld)", domain, (long)error.code];
+      }
+    }
+    return @"NSError(other)";
+  }
+  if ([value isKindOfClass:NSArray.class]) {
+    return [NSString stringWithFormat:@"array(count=%lu)", (unsigned long)[(NSArray *)value count]];
+  }
+  if ([value isKindOfClass:NSDictionary.class]) {
+    return [NSString stringWithFormat:@"dictionary(count=%lu)", (unsigned long)[(NSDictionary *)value count]];
+  }
+  if ([value isKindOfClass:NSString.class]) return @"string";
+  if ([value isKindOfClass:NSNumber.class]) return @"number";
+  if ([value isKindOfClass:NSURL.class]) return @"URL";
+  if ([value isKindOfClass:NSData.class]) return @"data";
+  return @"other";
+}
+
+static NSString *DiagnosticUserInfo(NSDictionary *info) {
+  if (info.count == 0) return @"(none)";
+  NSMutableArray<NSString *> *fields = [NSMutableArray array];
+  for (NSString *key in @[NSUnderlyingErrorKey, NSMultipleUnderlyingErrorsKey, NSFilePathErrorKey, NSURLErrorKey,
+                          NSLocalizedDescriptionKey, NSLocalizedFailureReasonErrorKey, NSLocalizedRecoverySuggestionErrorKey,
+                          NSLocalizedRecoveryOptionsErrorKey, NSDebugDescriptionErrorKey]) {
+    id value = info[key];
+    if (value != nil) {
+      [fields addObject:[NSString stringWithFormat:@"%@=%@", key, DiagnosticValueSummary(value)]];
+    }
+  }
+  NSUInteger unknown = info.count - fields.count;
+  if (unknown > 0) [fields addObject:[NSString stringWithFormat:@"unknown=%lu", (unsigned long)unknown]];
+  return [NSString stringWithFormat:@"count=%lu; %@", (unsigned long)info.count, [fields componentsJoinedByString:@"; "]];
 }
 
 NSString *ExceptionDiagnosticText(NSException *exception, NSArray<NSString *> *stack) {
   NSArray<NSWindow *> *windows = NSThread.isMainThread ? NSApp.windows : nil;
-  NSString *reason = exception.reason == nil ? @"(none)" : @"[redacted outside window layout]";
-  if (IsLayoutException(stack) && exception.reason != nil) {
-    reason = exception.reason;
-    for (NSWindow *window in windows) {
-      NSString *title = window.title;
-      if (title.length > 0 && ![title isEqualToString:SafeTitle(title)]) {
-        reason = [reason stringByReplacingOccurrencesOfString:title withString:@"[redacted]"];
-      }
-    }
-    reason = SanitizeDiagnosticText(reason);
+  NSString *reason = @"(none)";
+  if (exception.reason != nil) {
+    reason = IsLayoutException(stack) ? @"Window display-cycle layout failure (details redacted)" : @"[redacted]";
   }
 
   NSBundle *bundle = NSBundle.mainBundle;
@@ -90,8 +117,8 @@ NSString *ExceptionDiagnosticText(NSException *exception, NSArray<NSString *> *s
     [[NSISO8601DateFormatter new] stringFromDate:NSDate.date],
     [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"(unknown)",
     [bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"(unknown)",
-    NSProcessInfo.processInfo.operatingSystemVersionString, SanitizeDiagnosticText(exception.name), reason];
-  [report appendFormat:@" %@\n", exception.userInfo.count > 0 ? @"[redacted]" : @"(none)"];
+    NSProcessInfo.processInfo.operatingSystemVersionString, DiagnosticExceptionName(exception.name), reason];
+  [report appendFormat:@" %@\n", DiagnosticUserInfo(exception.userInfo)];
   [report appendString:@"\nWindows:\n"];
   if (windows == nil) [report appendString:@"  (unavailable off the main thread)\n"];
   for (NSWindow *window in windows) {
@@ -101,7 +128,7 @@ NSString *ExceptionDiagnosticText(NSException *exception, NSArray<NSString *> *s
       window.contentView ? NSStringFromClass(window.contentView.class) : @"(none)"];
   }
   [report appendString:@"Call stack:\n"];
-  for (NSString *frame in stack) [report appendFormat:@"  %@\n", SanitizeDiagnosticText(frame)];
+  for (NSString *frame in stack) [report appendFormat:@"  %@\n", SanitizeStackFrame(frame)];
   return report;
 }
 

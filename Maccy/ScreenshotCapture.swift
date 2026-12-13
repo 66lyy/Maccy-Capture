@@ -262,6 +262,7 @@ final class ScreenshotCapture {
 
   func saveInHistory(_ pngData: Data, sourceApp: String? = Bundle.main.bundleIdentifier, history: History = .shared) throws {
     guard Clipboard.shared.permitsHistory(types: [.png, .fromMaccy], source: sourceApp) else { return }
+    try Storage.shared.requireWritableStore()
     let item = HistoryItem(contents: [
       HistoryItemContent(type: NSPasteboard.PasteboardType.png.rawValue, value: pngData),
       HistoryItemContent(type: Clipboard.hostOnlyType.rawValue, value: Data())
@@ -450,7 +451,7 @@ final class ScreenshotCapture {
     alert.addButton(withTitle: text("ScreenshotRestartCurrentApp"))
     alert.addButton(withTitle: text("ScreenshotCancel"))
     NSApp.activate(ignoringOtherApps: true)
-    switch alert.runModal() {
+    switch alert.runFocusedModal() {
     case .alertFirstButtonReturn:
       openPermissionSettings()
     case .alertSecondButtonReturn:
@@ -474,7 +475,7 @@ final class ScreenshotCapture {
     alert.messageText = text(title)
     alert.informativeText = localized ? message : text(message)
     NSApp.activate(ignoringOtherApps: true)
-    alert.runModal()
+    alert.runFocusedModal()
   }
 
   private func text(_ key: String) -> String {

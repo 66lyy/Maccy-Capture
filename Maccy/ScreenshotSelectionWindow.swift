@@ -183,6 +183,8 @@ final class ScrollingScreenshotPanel: NSPanel {
   private var autoHint: String?
   private var trackingWarning: ScrollingScreenshotHintState.Warning = .normal
   private var captureCapped = false
+  private(set) var isFinishing = false
+  private(set) var hasGap = false
   private(set) var displayedHintKey = "ScreenshotLongHint"
   private lazy var directions = NSSegmentedControl(labels: [text("ScreenshotLongUp"), text("ScreenshotLongDown")],
     trackingMode: .momentary, target: self, action: #selector(scrollInSelectedDirection(_:)))
@@ -485,11 +487,9 @@ final class ScrollingScreenshotPanel: NSPanel {
     // tolerance, but many small deliberate moves must still yield control.
     if active { autoScrollPointerOrigin = activityMonitor.mouseLocation }
     isAutoScrolling = active
-    directions.isEnabled = !active && !captureCapped
-    speedControl.isEnabled = !active
     if !active {
       activityMonitor.disarmStopClick()
-      if hintKey == "ScreenshotLongAutoStopped" { trackingWarning = .normal }
+      if !hasGap && hintKey == "ScreenshotLongAutoStopped" { trackingWarning = .normal }
     }
     accessButton.isHidden = hintKey != "ScreenshotLongAutoPermission" && hintKey != "ScreenshotLongAutoClickUnavailable"
     autoHint = hintKey
@@ -497,13 +497,16 @@ final class ScrollingScreenshotPanel: NSPanel {
     refreshHint()
   }
 
+  func setFinishing(_ active: Bool) {
+    isFinishing = active
+    autoHint = active ? nil : "ScreenshotLongFinishRetry"
+    refreshHint()
+  }
+
   func update(_ image: CGImage, width: Int, height: Int, capped: Bool) {
     self.image = image
     thumbnail.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     dimensions.stringValue = "\(width) × \(height) px"
-    outputButtons.forEach { $0.isEnabled = true }
-    editButton?.isEnabled = true
-    directions.isEnabled = !capped && !isAutoScrolling
     captureCapped = capped
     refreshHint()
   }
@@ -512,21 +515,31 @@ final class ScrollingScreenshotPanel: NSPanel {
     updateHint(capped: capped, warning: showSlowScrollHint ? .tooFast : .normal)
   }
 
-  func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool = false) {
-    if autoHint == "ScreenshotLongLostTrack", isTracking {
+  func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool? = nil) {
+    if let isTracking { hasGap = !isTracking }
+    if autoHint == "ScreenshotLongLostTrack", isTracking == true {
       autoHint = nil
     }
-    trackingWarning = warning
+    trackingWarning = hasGap ? .lostTrack : warning
     captureCapped = capped
     refreshHint()
   }
 
   private func refreshHint() {
     guard !editing else { return }
+    let canOutput = image != nil && !hasGap && !isFinishing
+    outputButtons.forEach { $0.isEnabled = canOutput }
+    editButton?.isEnabled = canOutput
+    directions.isEnabled = image != nil && !isAutoScrolling && !captureCapped && !isFinishing
+    speedControl.isEnabled = !isAutoScrolling && !isFinishing
     let explicitFailure = ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion",
-      "ScreenshotLongAutoClickUnavailable"].contains(autoHint ?? "")
+      "ScreenshotLongAutoClickUnavailable", "ScreenshotLongFinishRetry"].contains(autoHint ?? "")
     if captureCapped {
       displayedHintKey = "ScreenshotLongLimit"
+    } else if hasGap {
+      displayedHintKey = "ScreenshotLongLostTrack"
+    } else if isFinishing {
+      displayedHintKey = "ScreenshotLongFinishing"
     } else if let autoHint, !isAutoScrolling, explicitFailure {
       displayedHintKey = autoHint
     } else if trackingWarning == .lostTrack || autoHint == "ScreenshotLongLostTrack" {
@@ -537,9 +550,8 @@ final class ScrollingScreenshotPanel: NSPanel {
       displayedHintKey = autoHint ?? "ScreenshotLongHint"
     }
     hint.stringValue = text(displayedHintKey)
-    let warns = !captureCapped && ["ScreenshotLongLostTrack", "ScreenshotLongSlowScroll",
-      "ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion",
-      "ScreenshotLongAutoClickUnavailable"].contains(displayedHintKey)
+    let warns = !captureCapped && (displayedHintKey == "ScreenshotLongLostTrack" ||
+      displayedHintKey == "ScreenshotLongSlowScroll" || (explicitFailure && displayedHintKey == autoHint))
     let statusKey = warns ? "ScreenshotLongStatusAttention"
       : isAutoScrolling ? "ScreenshotLongStatusCapturing" : "ScreenshotLongStatusReady"
     status.stringValue = text(statusKey)
@@ -556,7 +568,12 @@ final class ScrollingScreenshotPanel: NSPanel {
   }
 
   @objc private func beginEditing() {
-    guard !editing, image != nil, let onEdit else { return }
+    guard !editing, !hasGap, !isFinishing, image != nil else { return }
+    onEdit?()
+  }
+
+  func showEditor(_ image: CGImage, width: Int, height: Int, frame: NSRect) {
+    isFinishing = false
     updateHint(capped: false, warning: .normal)
     editing = true
     status.stringValue = text("ScreenshotLongEdit")
@@ -565,11 +582,6 @@ final class ScrollingScreenshotPanel: NSPanel {
     autoLine.isHidden = true
     ignoresMouseEvents = false
     editButton?.isEnabled = false
-    outputButtons.forEach { $0.isEnabled = false }
-    onEdit()
-  }
-
-  func showEditor(_ image: CGImage, width: Int, height: Int, frame: NSRect) {
     let instructions = text("ScreenshotLongEditHint")
     hint.stringValue = instructions
     setFrame(frame, display: true)

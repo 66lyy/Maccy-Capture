@@ -1,0 +1,2 @@
+MACCY_MACH_O_TYPE_Defaults = staticlib
+MACH_O_TYPE[config=Release] = $(MACCY_MACH_O_TYPE_$(TARGET_NAME):default=$(inherited))

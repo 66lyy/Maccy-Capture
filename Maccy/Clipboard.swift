@@ -7,7 +7,7 @@ class Clipboard {
     #if DEBUG
     if AppDelegate.isTesting {
       let board = testBoardName.map { NSPasteboard(name: $0) } ?? .withUniqueName()
-      return Clipboard(pasteboard: board)
+      return Clipboard(pasteboard: board, sourceIdentifier: { "local.maccy.fixture" })
     }
     #endif
     return Clipboard(pasteboard: .general)
@@ -179,6 +179,7 @@ class Clipboard {
 
   // Based on https://github.com/Clipy/Clipy/blob/develop/Clipy/Sources/Services/PasteService.swift.
   func paste() {
+    guard !AppDelegate.isTesting else { return }
     Accessibility.check()
 
     // Add flag that left/right modifier key has been pressed.
@@ -233,7 +234,7 @@ class Clipboard {
     // types - even the ones that are not present on the NSPasteboardItem.
     // See https://github.com/p0deje/Maccy/issues/241.
     let source = sourceIdentifier()
-    guard permitsHistory(types: Set(pasteboard.types ?? []), source: source) else { return }
+    guard permitsHistory(types: Set(pasteboard.types ?? []), source: source), Storage.shared.isWritable else { return }
 
     // Some applications (BBEdit, Edge) add 2 items to pasteboard when copying
     // so it's better to merge all data into a single record.

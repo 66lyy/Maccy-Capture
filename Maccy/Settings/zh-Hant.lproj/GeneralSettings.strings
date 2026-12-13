@@ -17,7 +17,9 @@
 "ScreenshotLongPin" = "釘選";
 "ScreenshotLongEditHint" = "拖曳控制點裁切，在圖片上塗抹打馬賽克。";
 "ScreenshotLongSlowScroll" = "太快了，請慢一點";
-"ScreenshotLongLostTrack" = "跟丟了，請往回捲一點";
+"ScreenshotLongLostTrack" = "畫面未接上，已暫停輸出。請往回捲到已擷取的區域。";
+"ScreenshotLongFinishing" = "正在確認最後一幀…";
+"ScreenshotLongFinishRetry" = "無法確認最後一幀，請停止捲動後再試一次。";
 "ScreenshotLongAutoUp" = "自動向上";
 "ScreenshotLongAutoDown" = "自動向下";
 "ScreenshotLongAutoActive" = "正在自動捲動，點一下螢幕任意位置即可停止。";
@@ -37,7 +39,7 @@
 "UpdateReleaseUnavailable" = "暫時無法取得此管道的版本資訊，請稍後再試。";
 "UpdateCheckFailed" = "更新檢查或安裝失敗，現有的應用程式未被取代，請再試一次。";
 "Open" = "開啟：";
-"OpenTooltip" = "全局快捷键，用于打开应用程序。\n在按住修改器的同时重复按下主键将选择列表中的下一个项目。在此模式下，鬆開變量鍵將確認選擇並關閉彈出窗口。\n預設：⇧⌘C。";
+"OpenTooltip" = "用來開啟應用程式的全域快速鍵。\n按住輔助鍵並重複按下主鍵，可依序選取列表中的下一個項目。放開輔助鍵即可確認選取並關閉彈出視窗。\n預設：⇧⌘C。";
 "Pin" = "釘選：";
 "PinTooltip" = "釘選歷史記錄項目的快捷鍵。\n預設：⌥P。";
 "Delete" = "刪除：";

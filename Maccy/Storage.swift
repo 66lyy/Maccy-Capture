@@ -8,6 +8,7 @@ class Storage {
 
   var container: ModelContainer
   var context: ModelContext { container.mainContext }
+  var isWritable: Bool { container.configurations.allSatisfy(\.allowsSave) }
   var size: String {
     guard !AppDelegate.isTesting else { return "" }
     guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).allValues.first?.value as? Int64, size > 1 else {
@@ -33,6 +34,10 @@ class Storage {
     } catch let error {
       fatalError("Cannot load database: \(error.localizedDescription).")
     }
+  }
+
+  func requireWritableStore() throws {
+    guard isWritable else { throw CocoaError(.fileWriteNoPermission) }
   }
 
   func cleanupOrphanedContents() throws -> Int {

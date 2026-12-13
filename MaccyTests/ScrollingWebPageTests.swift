@@ -9,6 +9,8 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct ScrollingWebPageTests {
+  private final class FixtureBundleLocator {}
+
   @Test("Live animated/hover HTML exports continuous rows and yields to native input", arguments: [false, true])
   func interactivePage(up: Bool) async throws {
     let viewport = CGSize(width: 640, height: 480)
@@ -22,8 +24,8 @@ struct ScrollingWebPageTests {
     host.contentView = web
     host.orderFrontRegardless()
     defer { host.close() }
-    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .appendingPathComponent("Fixtures/Scrolling/interactive-long-page.html")
+    let fixture = try #require(Bundle(for: FixtureBundleLocator.self).url(
+      forResource: "interactive-long-page", withExtension: "html", subdirectory: "Scrolling"))
     web.loadHTMLString(try String(contentsOf: fixture, encoding: .utf8), baseURL: nil)
     try await waitUntil { (try? await web.evaluateJavaScript("window.fixtureReady === true")) as? Bool == true }
     let initialOffset = 960
@@ -119,7 +121,6 @@ struct ScrollingWebPageTests {
     panel.onAutoScroll?(up ? .up : .down)
     try await waitUntil(timeout: .seconds(15)) { steps >= stepsBeforeGap + 12 || !panel.isAutoScrolling }
     try #require(steps >= stepsBeforeGap + 12 && panel.isAutoScrolling)
-    try await Task.sleep(for: .milliseconds(220))
     pointer.x += 12
     #expect(handle(user) === user)
     #expect(!panel.isAutoScrolling)
@@ -137,11 +138,15 @@ struct ScrollingWebPageTests {
     try await Task.sleep(for: .milliseconds(600))
     #expect(steps == stoppedSteps && captures > steps)
     #expect((try await web.evaluateJavaScript("inputLog.hovers") as? Int ?? 0) > 0)
+    let finalOffset = try #require(try await web.evaluateJavaScript("scrollY") as? Int)
+    try await waitUntil { !panel.hasGap }
     panel.onFinish?(false)
+    try await waitUntil { !controller.isSelecting }
     let result = try #require(try await selection.value)
     let png = try #require(result.renderedData.flatMap(NSBitmapImageRep.init(data:)))
     let stitched = try #require(png.cgImage)
     try #require(stitched.height > Int(viewport.height) + 48)
+    #expect(stitched.height == Int(viewport.height) + abs(finalOffset - initialOffset))
     // Independently render the whole saved span at once. The fixed animated toolbar
     // is allowed to differ; every body row must match, including the overlap seams.
     let firstOffset = up ? initialOffset - (stitched.height - Int(viewport.height)) : initialOffset

@@ -29,11 +29,8 @@ struct ContentView: View {
 
               FooterView(footer: appState.footer)
             }
-            .animation(.default.speed(3), value: appState.history.items)
-            .animation(
-              .default.speed(3),
-              value: appState.history.pasteStack?.id
-            )
+            .animation(.default.speed(3), value: scenePhase == .active ? appState.history.items : nil)
+            .animation(.default.speed(3), value: scenePhase == .active ? appState.history.pasteStack?.id : nil)
             .padding(.horizontal, Popup.horizontalPadding)
             .onAppear {
               searchFocused = true
@@ -53,7 +50,13 @@ struct ContentView: View {
         try? await appState.history.load()
       }
     }
-    .animation(.easeInOut(duration: 0.2), value: appState.searchVisible)
+    .animation(.easeInOut(duration: 0.2), value: scenePhase == .active && appState.searchVisible)
+    .transaction { transaction in
+      if scenePhase != .active {
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+      }
+    }
     .environment(appState)
     .environment(modifierFlags)
     .environment(\.scenePhase, scenePhase)

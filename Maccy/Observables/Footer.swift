@@ -90,6 +90,6 @@ class Footer: ItemsContainer {
     guard !AppState.shared.history.clear(includingPinned: includingPinned) else { return }
     let alert = NSAlert()
     alert.messageText = NSLocalizedString("history_clear_failed", comment: "")
-    alert.runModal()
+    alert.runFocusedModal()
   }
 }

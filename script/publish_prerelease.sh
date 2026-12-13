@@ -39,9 +39,13 @@ if [[ ! "$SHORT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
 fi
 ZIP="${ZIP_PACKAGES[0]##*/}"
 DMG="${DMG_PACKAGES[0]##*/}"
+VERIFIED_CHECKSUMS="$(
+  cd "$DIST_DIR" || exit
+  check_release_files "$ZIP" "$DMG" "$SHORT_VERSION"
+)"
 (
   cd "$DIST_DIR"
-  check_release_files "$ZIP" "$DMG" "$SHORT_VERSION"
+  release_checksums --check - <<< "$VERIFIED_CHECKSUMS"
 )
 
 if grep -Fxq "Signing: fixed self-signed certificate; not Developer ID signed or notarized" "$DIST_DIR/BUILD-INFO.txt"; then
@@ -120,7 +124,7 @@ if [[ -z "$RELEASE_API" ]]; then
   find_release
 fi
 cd "$DIST_DIR"
-upload_release_assets "$ZIP" "$DMG"
+upload_release_assets "$ZIP" "$DMG" "$VERIFIED_CHECKSUMS"
 gh release edit "$RELEASE_TAG" --title "$TITLE" --notes-file "$NOTES_FILE" \
   --draft=false --prerelease --latest=false
 gh release view "$RELEASE_TAG" --json url --jq '.url'

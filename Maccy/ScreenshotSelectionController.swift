@@ -58,6 +58,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   private var lastMotion: ContinuousClock.Instant?
   private var hasMoved = false
   private var recoveryStarted: ContinuousClock.Instant?
+  var noMotionTimeout: Duration { hasMoved ? .seconds(1) : .seconds(3) }
 
   init(_ direction: Direction, target: ScreenshotElementDetection.Window, speed: Speed = .slow) {
     self.direction = direction
@@ -71,26 +72,22 @@ nonisolated struct ScrollingScreenshotAutoScroll {
   }
 
   mutating func advance(after result: ScrollingScreenshotStitcher.AppendResult,
-                        isTracking: Bool = true, now: ContinuousClock.Instant) -> Action {
+                        isTracking: Bool = true, matchedShift: Int? = nil, now: ContinuousClock.Instant) -> Action {
     guard result != .invalid, result != .capped else { return .stop }
     if !isTracking || result == .unmatched {
       let started = recoveryStarted ?? now
       recoveryStarted = started
-      return started.duration(to: now) >= .seconds(1) ? .stop : .wait
+      return started.duration(to: now) >= ScrollingScreenshotStitcher.recoveryTimeout ? .stop : .wait
     }
-    let recovered = recoveryStarted != nil
+    let resumingMotion = recoveryStarted != nil && lastMotion != nil
     recoveryStarted = nil
-    switch result {
-    case .invalid, .capped: return .stop
-    case .appended, .upward, .reanchored:
-      if lastStep != nil { lastMotion = now; hasMoved = true }
-    case .unchanged:
-      if recovered, lastStep != nil { lastMotion = now }
-    case .unmatched: return .wait
-    }
     if let lastStep {
+      if resumingMotion || result == .appended || result == .upward || (result == .reanchored && (matchedShift ?? 0) > 0) {
+        lastMotion = now
+        hasMoved = true
+      }
       guard let lastMotion else {
-        return lastStep.duration(to: now) >= (hasMoved ? .seconds(1) : .seconds(3)) ? .noMotion : .wait
+        return lastStep.duration(to: now) >= noMotionTimeout ? .noMotion : .wait
       }
       guard lastMotion.duration(to: now) >= Self.settlingDelay,
             lastStep.duration(to: now) >= speed.interval else { return .wait }
@@ -112,8 +109,8 @@ final class ScreenshotSelectionController {
 
     var hintKey: String {
       switch self {
-      case .manual, .invalid: "ScreenshotLongAutoStopped"
-      case .lostTrack: "ScreenshotLongLostTrack"
+      case .manual: "ScreenshotLongAutoStopped"
+      case .lostTrack, .invalid: "ScreenshotLongLostTrack"
       case .noMotion: "ScreenshotLongAutoNoMotion"
       case .permission: "ScreenshotLongAutoPermission"
       case .target: "ScreenshotLongAutoTarget"
@@ -121,6 +118,11 @@ final class ScreenshotSelectionController {
       case .capped: "ScreenshotLongLimit"
       }
     }
+  }
+
+  private enum ScrollingOutput {
+    static let timeout: Duration = .seconds(2)
+    case edit, finish(pin: Bool)
   }
 
   struct Display: Sendable {
@@ -424,7 +426,7 @@ final class ScreenshotSelectionController {
   }
 
   private func configureAutoScroll(_ panel: ScrollingScreenshotPanel, captureRect: CGRect,
-                                   didStart: @escaping () -> Void, didStep: @escaping () -> Void)
+                                   didStart: @escaping () -> Void, didStep: @escaping (Duration) -> Void)
     -> (ScrollingScreenshotProcessor.Update) -> Void {
     let point = CGPoint(x: captureRect.midX, y: captureRect.midY)
     var automatic: ScrollingScreenshotAutoScroll?
@@ -460,7 +462,8 @@ final class ScreenshotSelectionController {
     return { [weak self] update in
       guard let self, automatic != nil else { return }
       if update.capReached || update.appendResult == .capped { stop(.capped); return }
-      let action = automatic?.advance(after: update.appendResult, isTracking: update.isTracking, now: .now)
+      let action = automatic?.advance(after: update.appendResult, isTracking: update.isTracking,
+        matchedShift: update.matchedShift, now: .now)
       if action == .step, let automatic {
         guard missingAutoScrollPermission() == nil else { stop(.permission); return }
         guard listWindows().first(where: { $0.frame.contains(point) }) == automatic.target,
@@ -469,7 +472,7 @@ final class ScreenshotSelectionController {
           return
         }
         postedSteps += 1
-        didStep()
+        didStep(automatic.noMotionTimeout)
       } else if action == .noMotion {
         stop(.noMotion)
       } else if action == .stop {
@@ -607,12 +610,17 @@ final class ScreenshotSelectionController {
       var needsAutoScrollBaseline = false
       var autoScrollGeneration = UUID()
       var autoScrollReadyAt = ContinuousClock.now
+      var settleUntil: ContinuousClock.Instant?
+      var pendingOutput: (request: ScrollingOutput, started: ContinuousClock.Instant)?
+      var captureComplete = false
       let advanceAutoScroll = configureAutoScroll(panel, captureRect: captureRect) {
         autoScrollGeneration = UUID()
         autoScrollReadyAt = .now + .milliseconds(150)
         needsAutoScrollBaseline = true
-      } didStep: {
-        autoScrollReadyAt = .now + ScrollingScreenshotAutoScroll.settlingDelay
+      } didStep: { noMotionTimeout in
+        let now = ContinuousClock.now
+        settleUntil = now + noMotionTimeout
+        autoScrollReadyAt = now + ScrollingScreenshotAutoScroll.settlingDelay
       }
       panel.onCancel = { [weak self] in self?.cancel() }
       panel.onScrollActivity = { [weak self] in
@@ -620,33 +628,36 @@ final class ScreenshotSelectionController {
         scrollingLastActivity = .now
         scrollingDelayTask?.cancel()
       }
-      panel.onEdit = { [weak self, weak panel] in
-        guard let self, isSelecting else { return }
-        scrollingTask?.cancel()
-        scrollingDelayTask?.cancel()
-        scrollingTask = Task { [weak self, weak panel] in
-          guard let update = try? await processor.editingPreview(), let preview = update.thumbnail else {
-            if !Task.isCancelled { self?.cancel() }
-            return
-          }
-          guard !Task.isCancelled, let self, isSelecting, let panel else { return }
-          let frame = ScrollingScreenshotPanel.placement(beside: screenRect,
-            bounds: display.visibleFrame ?? display.frame, size: NSSize(width: 360, height: 440))
-          panel.showEditor(preview, width: update.width, height: update.height, frame: frame)
-        }
-      }
-      panel.onFinish = { [weak self, weak window, weak panel] pin in
+      let deliver: (ScrollingOutput) -> Void = { [weak self, weak window, weak panel] request in
         guard let self, isSelecting, let panel, panel.onFinish != nil else { return }
-        panel.onFinish = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        captureComplete = true
+        pendingOutput = nil
         panel.stopMonitoring()
         scrollingTask?.cancel()
         scrollingDelayTask?.cancel()
+        guard case let .finish(pin) = request else {
+          scrollingTask = Task { [weak self, weak panel] in
+            guard let update = try? await processor.editingPreview(), update.isTracking, let preview = update.thumbnail else {
+              if !Task.isCancelled { self?.finish(nil, failure: ScreenshotCaptureSession.Failure.captureFailed) }
+              return
+            }
+            guard !Task.isCancelled, let self, isSelecting, let panel else { return }
+            let frame = ScrollingScreenshotPanel.placement(beside: screenRect,
+              bounds: display.visibleFrame ?? display.frame, size: NSSize(width: 360, height: 440))
+            panel.showEditor(preview, width: update.width, height: update.height, frame: frame)
+          }
+          return
+        }
+        panel.onFinish = nil
         let edit = panel.edit
         scrollingTask = Task { [weak self, weak window] in
           let output = try? await processor.export(includePreview: !pin, edit: edit)
           guard let self, let window, windows.contains(where: { $0 === window }) else { return }
-          guard let output, !Task.isCancelled else {
-            cancel()
+          guard !Task.isCancelled else { return }
+          guard let output else {
+            finish(nil, failure: ScreenshotCaptureSession.Failure.captureFailed)
             return
           }
           var result = Selection(captureRect: captureRect, anchor: NSPoint(x: screenRect.midX, y: screenRect.midY),
@@ -660,10 +671,29 @@ final class ScreenshotSelectionController {
           finish(result)
         }
       }
+      let requestOutput: (ScrollingOutput) -> Void = { [weak self, weak panel] request in
+        guard let self, isSelecting, let panel, panel.onFinish != nil, !panel.isFinishing else { return }
+        guard panel.image != nil else { cancel(); return }
+        if panel.isAutoScrolling { panel.onStopAutoScroll?() }
+        guard !panel.hasGap else { return }
+        panel.setFinishing(true)
+        if captureComplete { deliver(request); return }
+        pendingOutput = (request, .now)
+        timeoutTask = Task { [weak panel] in
+          try? await Task.sleep(for: ScrollingOutput.timeout)
+          guard !Task.isCancelled, pendingOutput != nil else { return }
+          pendingOutput = nil
+          panel?.setFinishing(false)
+        }
+        scrollingDelayTask?.cancel()
+      }
+      panel.onEdit = { requestOutput(.edit) }
+      panel.onFinish = { requestOutput(.finish(pin: $0)) }
       panel.orderFrontRegardless()
       panel.makeKey()
       scrollingTask = Task { [weak self, weak panel] in
         var lastThumbnailUpdate: ContinuousClock.Instant?
+        var retriedInitialFrame = false
         var cadence = ScrollingScreenshotCadence()
         while !Task.isCancelled {
           guard let self, let panel, isSelecting else { return }
@@ -672,19 +702,19 @@ final class ScreenshotSelectionController {
             let started = ContinuousClock.now
             let captureGeneration = autoScrollGeneration
             let startsAutoScroll = needsAutoScrollBaseline && panel.isAutoScrolling
-            if panel.isAutoScrolling { try await ContinuousClock().sleep(until: autoScrollReadyAt) }
+            if panel.isAutoScrolling || settleUntil != nil { try await ContinuousClock().sleep(until: autoScrollReadyAt) }
             guard captureGeneration == autoScrollGeneration else { continue }
-            let frame = try await captureRegion(display, captureRect, ids)
+            let captureStarted = ContinuousClock.now
+            let frame = try? await captureRegion(display, captureRect, ids)
             guard !Task.isCancelled, isSelecting else { return }
             guard captureGeneration == autoScrollGeneration else { continue }
-            guard let cgImage = frame.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-              throw ScreenshotCaptureSession.Failure.captureFailed
-            }
+            let cgImage = frame?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             let now = ContinuousClock.now
             let refreshDue = lastThumbnailUpdate.map { $0.duration(to: now) >= .milliseconds(500) } ?? true
+            let automatic = panel.isAutoScrolling || settleUntil != nil
             let update = try await processor.append(
               cgImage, refreshPreview: refreshDue, maximumPixels: ScreenshotImageLimits.maximumPixels,
-              startsAutoScroll: startsAutoScroll && panel.isAutoScrolling, automaticScroll: panel.isAutoScrolling
+              startsAutoScroll: startsAutoScroll && panel.isAutoScrolling, automaticScroll: automatic
             )
             guard !Task.isCancelled, isSelecting else { return }
             guard captureGeneration == autoScrollGeneration else { continue }
@@ -693,10 +723,32 @@ final class ScreenshotSelectionController {
               panel.update(image, width: update.width, height: update.height, capped: update.capReached)
               lastThumbnailUpdate = now
             }
+            if update.isTracking, settleUntil != nil || pendingOutput != nil {
+              let stationaryAt = now + ScrollingScreenshotAutoScroll.settlingDelay
+              if update.matchedShift != nil {
+                settleUntil = stationaryAt
+              } else if panel.hasGap {
+                settleUntil = max(settleUntil ?? stationaryAt, stationaryAt)
+              } else if let deadline = settleUntil, captureStarted >= deadline {
+                settleUntil = nil
+              }
+            }
+            panel.updateHint(capped: update.capReached, warning: update.warning, isTracking: update.isTracking)
+            if let output = pendingOutput {
+              let elapsed = output.started.duration(to: .now)
+              let limit = update.isTracking ? ScrollingOutput.timeout : ScrollingScreenshotStitcher.recoveryTimeout
+              if elapsed >= limit {
+                timeoutTask?.cancel()
+                timeoutTask = nil
+                pendingOutput = nil
+                panel.setFinishing(false)
+              } else if update.isTracking, update.capReached || (settleUntil == nil && captureStarted >= output.started) {
+                deliver(output.request)
+                return
+              }
+            }
             if !needsAutoScrollBaseline { advanceAutoScroll(update) }
-            panel.updateHint(capped: update.capReached, warning: update.warning,
-              isTracking: update.isTracking && update.appendResult != .invalid)
-            if update.capReached { return }
+            if update.capReached { captureComplete = true; return }
             let active = scrollingLastActivity.map { $0.duration(to: .now) < .milliseconds(200) } ?? false
             let delay = cadence.delay(after: update.appendResult, elapsed: started.duration(to: .now),
               scrollIsActive: active, automaticScroll: panel.isAutoScrolling)
@@ -708,8 +760,11 @@ final class ScreenshotSelectionController {
               try await ContinuousClock().sleep(until: earliestNextCapture)
             }
             scrollingDelayTask = nil
+          } catch ScrollingScreenshotProcessor.Failure.invalidFrame where !retriedInitialFrame {
+            retriedInitialFrame = true
+            try? await Task.sleep(for: .milliseconds(100))
           } catch {
-            if !Task.isCancelled { cancel() }
+            if !Task.isCancelled { finish(nil, failure: ScreenshotCaptureSession.Failure.captureFailed) }
             return
           }
         }

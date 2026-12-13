@@ -105,7 +105,7 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
     self.originalWasCopied = originalWasCopied
     toolbarBounds = visibleFrame.offsetBy(dx: -display.minX, dy: -display.minY)
     super.init(
-      contentRect: display, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+      contentRect: display, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true
     )
     delegate = self
     isReleasedWhenClosed = false

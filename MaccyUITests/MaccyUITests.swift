@@ -620,11 +620,12 @@ class MaccyUITests: XCTestCase {
   }
 
   private func pressStatusItemViaAccessibility() {
-    let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "local.maccy.capture")
-      .max { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) }?
-      .processIdentifier
-    guard let pid else {
-      XCTFail("Maccy is not running")
+    let target = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Maccy.app")
+    guard let identifier = Bundle(url: target)?.bundleIdentifier,
+          let pid = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first(where: {
+            $0.bundleURL?.resolvingSymlinksInPath() == target.resolvingSymlinksInPath() && !$0.isTerminated
+          })?.processIdentifier, pid > 0 else {
+      XCTFail("The Maccy test build is not running")
       return
     }
 

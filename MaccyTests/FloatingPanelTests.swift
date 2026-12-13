@@ -78,10 +78,8 @@ extension SharedStateTests {
     func longTextPreviewLayout() async throws {
       try #require(AppDelegate.isTesting)
       let appState = AppState.shared
-      let delegate = try #require(appState.appDelegate)
-      let originalPanel = delegate.panel
-      let originalContentView = originalPanel?.contentView
-      originalPanel?.contentView = nil
+      let panel = try #require(appState.appDelegate?.panel)
+      let originalFrame = panel.frame
       let originalSize = Defaults[.windowSize]
       let originalAutoOpen = Defaults[.openPreviewAutomatically]
       let originalWidth = appState.preview.contentWidth
@@ -93,8 +91,7 @@ extension SharedStateTests {
       Defaults[.showFooter] = true
       appState.history.clearAll()
       defer {
-        delegate.panel = originalPanel
-        originalPanel?.contentView = originalContentView
+        panel.close()
         appState.preview.state = .closed
         appState.preview.contentWidth = originalWidth
         appState.preview.slideoutWidth = originalPreviewWidth
@@ -104,6 +101,7 @@ extension SharedStateTests {
         Defaults[.openPreviewAutomatically] = originalAutoOpen
         Defaults[.showFooter] = originalFooter
         Defaults[.windowPosition] = originalPosition
+        panel.setFrame(originalFrame, display: false)
       }
       let fixture = String(repeating: "SyntheticCompiler.swift: synthetic compilation output for layout testing only.\n", count: 70)
       for index in 0..<8 {
@@ -113,15 +111,8 @@ extension SharedStateTests {
         item.title = item.generateTitle()
         appState.history.add(item)
       }
-      let panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 530, height: 355), onClose: {}) {
-        ContentView()
-      }
-      delegate.panel = panel
-      panel.isReleasedWhenClosed = false
-      defer {
-        panel.close()
-        panel.contentView = nil
-      }
+      Defaults[.windowSize] = NSSize(width: 530, height: 355)
+      panel.setContentSize(Defaults[.windowSize])
       appState.preview.contentWidth = 330
       appState.preview.slideoutWidth = 200
       appState.preview.state = .open
@@ -205,6 +196,48 @@ extension SharedStateTests {
 
   @MainActor
   struct PopupLifecycleTests {
+    @available(macOS 27, *)
+    @Test("Showing the status item again restores its icon, accessibility and panel action")
+    func statusItemReattaches() async throws {
+      try #require(AppDelegate.isTesting)
+      let delegate = try #require(AppState.shared.appDelegate)
+      let panel = try #require(delegate.panel)
+      let originalFrame = panel.frame
+      let originalVisibility = Defaults[.showInStatusBar]
+      let originalIcon = Defaults[.menuIcon]
+      defer {
+        if panel.isPresented { panel.close() }
+        panel.setFrame(originalFrame, display: false)
+        Defaults[.menuIcon] = originalIcon
+        Defaults[.showInStatusBar] = originalVisibility
+      }
+
+      func setVisibility(_ visible: Bool) async throws {
+        Defaults[.showInStatusBar] = visible
+        let deadline = ContinuousClock.now + .seconds(3)
+        while (panel.statusBarButton != nil) != visible && ContinuousClock.now < deadline {
+          try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require((panel.statusBarButton != nil) == visible)
+      }
+
+      try await setVisibility(true)
+      let originalButton = try #require(panel.statusBarButton)
+      try await setVisibility(false)
+      Defaults[.menuIcon] = originalIcon == .clipboard ? .scissors : .clipboard
+      try await setVisibility(true)
+      let button = try #require(panel.statusBarButton)
+      #expect(button !== originalButton)
+      #expect(button.window?.screen != nil)
+      #expect(button.image == Defaults[.menuIcon].image)
+      #expect(button.accessibilityLabel()?.isEmpty == false)
+      #expect(button.target === delegate)
+      try #require(!panel.isPresented)
+      button.performClick(nil)
+      #expect(panel.isPresented)
+      #expect(panel.isVisible)
+    }
+
     @Test("Popup event monitoring can be disabled and enabled repeatedly")
     func eventMonitoringRestarts() {
       let popup = Popup(registerShortcut: false)

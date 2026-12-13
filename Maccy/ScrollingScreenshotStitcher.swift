@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 #endif
 
 nonisolated struct ScrollingScreenshotStitcher {
+  static let recoveryTimeout: Duration = .seconds(1)
+
   enum AppendResult: Sendable {
     case appended, reanchored, unchanged, upward, unmatched, capped, invalid
   }
@@ -20,7 +22,7 @@ nonisolated struct ScrollingScreenshotStitcher {
   private var sourceColorSpace: CGColorSpace?
   #endif
   private var signatures = RowSignatures()
-  private var lastFrame: RowSignatures?
+  private var rejectedValues: [UInt8]?
   private(set) var appendResult = AppendResult.invalid
   private(set) var matchedShift: Int?
   private(set) var maximumMatchableShift: Int
@@ -31,7 +33,7 @@ nonisolated struct ScrollingScreenshotStitcher {
   private(set) var height = 0
   private(set) var isLost = false
   private var failedFrames = 0
-  var isTracking: Bool { !isLost && failedFrames == 0 }
+  var isTracking: Bool { !chunks.isEmpty && !isLost && failedFrames == 0 }
   private var referenceHeight = 0
   private var recoveryProbe = false
   private var anchors: [Anchor] = []
@@ -385,7 +387,7 @@ nonisolated struct ScrollingScreenshotStitcher {
     let leading = candidateHeader - header
     let overlapHeader = leading > 0 && cursor - header <= frameHeight / 8 ? cursor : candidateHeader
     let overlapBand = frameHeight - overlapHeader - candidateTrimmed
-    guard leading + trailing <= frameHeight / 4, leading == 0 || trailing == 0,
+    guard leading + trailing <= frameHeight / 4, leading == 0 || trailing <= 1,
           compared >= max(4, band / 3),
           end - trailing - overlapHeader >= max(4, overlapBand / 3) else { return nil }
     var informativeOverlap = 0
@@ -466,47 +468,60 @@ nonisolated struct ScrollingScreenshotStitcher {
   }
 
   mutating func prepareForAutoScroll() {
-    // Called once at the start of a new automatic run, not for per-frame
-    // mismatches during an active run. One rejected frame is not enough to
-    // declare a lost canvas: the next frame must still prove its overlap with
-    // the last accepted signatures before it can append anything.
-    lastFrame = nil
     if failedFrames >= 2 { isLost = true }
+  }
+
+  mutating func markGap() {
+    guard !chunks.isEmpty, !isTracking else { return }
+    isLost = true
+  }
+
+  @discardableResult
+  mutating func rejectInvalidFrame() -> Bool {
+    appendResult = .invalid
+    matchedShift = nil
+    if !chunks.isEmpty { failedFrames = min(2, failedFrames + 1) }
+    return false
   }
 
   @discardableResult
   mutating func append(rgba: [UInt8], awaitingScrollSettlement: Bool = false) -> Bool {
+    matchedShift = nil
+    if capReached {
+      appendResult = .capped
+      return false
+    }
+    guard width > 0, frameHeight > 0, maximumHeight >= frameHeight,
+          width <= Int.max / 4 / frameHeight, rgba.count == width * frameHeight * 4 else {
+      return rejectInvalidFrame()
+    }
+    let next = rowSignatures(rgba)
+    if !awaitingScrollSettlement && failedFrames >= 2 { isLost = true }
+    if rejectedValues == next.values {
+      appendResult = awaitingScrollSettlement ? .unmatched : .unchanged
+      return false
+    }
+    appendResult = .unmatched
     if !isLost {
-      let changed = matchFrame(rgba: rgba)
-      if appendResult == .appended {
+      if signatures.values == next.values {
+        appendResult = .unchanged
         failedFrames = 0
-        rememberAnchor()
+        rejectedValues = nil
+        return false
+      }
+      let changed = matchFrame(rgba: rgba, keys: next)
+      if appendResult == .appended || appendResult == .reanchored || appendResult == .upward || appendResult == .unchanged {
+        failedFrames = 0
+        rejectedValues = nil
+        if appendResult != .unchanged { rememberAnchor() }
         return changed
       }
-      if appendResult == .reanchored || appendResult == .upward {
-        failedFrames = 0
-        rememberAnchor()
-        return false
-      }
+      if appendResult == .invalid { return rejectInvalidFrame() }
       guard !capReached, appendResult == .unmatched else { return false }
       failedFrames = min(2, failedFrames + 1)
-      if failedFrames == 2 && !awaitingScrollSettlement { isLost = true }
-    } else {
-      matchedShift = nil
-      guard width > 0, frameHeight > 0, width <= Int.max / 4 / frameHeight,
-            rgba.count == width * frameHeight * 4 else {
-        appendResult = .invalid
-        return false
-      }
-      let next = rowSignatures(rgba)
-      if lastFrame?.values == next.values {
-        appendResult = .unchanged
-        return false
-      }
-      appendResult = .unmatched
-      lastFrame = next
+      if failedFrames >= 2 && !awaitingScrollSettlement { isLost = true }
     }
-    guard let next = lastFrame else { return false }
+    rejectedValues = next.values
     var recovered: Self?
     for anchor in anchors + [self.anchor] {
       var probe = self
@@ -515,7 +530,6 @@ nonisolated struct ScrollingScreenshotStitcher {
       probe.replacementTailHeight = anchor.tail
       probe.referenceHeight = anchor.height
       probe.recoveryProbe = true
-      probe.lastFrame = nil
       _ = probe.matchFrame(rgba: rgba, keys: next)
       guard probe.appendResult == .reanchored else { continue }
       if let recovered, recovered.referenceHeight != probe.referenceHeight { return false }
@@ -526,9 +540,11 @@ nonisolated struct ScrollingScreenshotStitcher {
     outputColumns = recovered.outputColumns
     footerHeight = recovered.footerHeight
     replacementTailHeight = recovered.replacementTailHeight
+    let distance = abs(referenceHeight - recovered.referenceHeight)
     referenceHeight = recovered.referenceHeight
     maximumMatchableShift = recovered.maximumMatchableShift
-    matchedShift = nil
+    matchedShift = distance > 0 ? distance : nil
+    rejectedValues = nil
     failedFrames = 0
     isLost = false
     appendResult = .reanchored
@@ -536,20 +552,7 @@ nonisolated struct ScrollingScreenshotStitcher {
   }
 
   @discardableResult
-  private mutating func matchFrame(rgba: [UInt8], keys suppliedKeys: RowSignatures? = nil) -> Bool {
-    appendResult = .invalid
-    matchedShift = nil
-    if capReached {
-      appendResult = .capped
-      return false
-    }
-    guard width > 0, frameHeight > 0, maximumHeight >= frameHeight,
-          width <= Int.max / 4 / frameHeight, rgba.count == width * frameHeight * 4,
-          !capReached else { return false }
-    let keys = suppliedKeys ?? rowSignatures(rgba)
-    let previousFrame = lastFrame
-    lastFrame = keys
-    appendResult = .unmatched
+  private mutating func matchFrame(rgba: [UInt8], keys: RowSignatures) -> Bool {
     if chunks.isEmpty {
       chunks = [rgba]
       height = frameHeight
@@ -559,15 +562,10 @@ nonisolated struct ScrollingScreenshotStitcher {
       appendResult = .appended
       return true
     }
-    if !recoveryProbe, previousFrame?.values == keys.values {
-      appendResult = .unchanged
-      return false
-    }
     if let columns = stationaryColumns(in: keys) {
       let previousColumns = outputColumns ?? 0..<binCount
       outputColumns = 0..<min(previousColumns.upperBound, columns.upperBound)
       signatures = keys
-      failedFrames = 0
       appendResult = recoveryProbe ? .reanchored : .unchanged
       return false
     }
@@ -575,7 +573,6 @@ nonisolated struct ScrollingScreenshotStitcher {
     while header < frameHeight && rowsMatch(header, header, in: keys) { header += 1 }
     guard header < frameHeight else {
       appendResult = .unchanged
-      failedFrames = 0
       let informativeRows = keys.informative.indices.filter { keys.informative[$0] }
       if recoveryProbe, informativeRows.count >= min(8, frameHeight),
          Set(informativeRows.map { keys.hashes[0][$0] }).count >= min(4, frameHeight) {
@@ -727,6 +724,7 @@ nonisolated struct ScrollingScreenshotStitcher {
       referenceHeight = nextReferenceHeight
       footerHeight = footer
       replacementTailHeight = nextTail
+      matchedShift = match.shift
       appendResult = .reanchored
       return false
     }
@@ -799,7 +797,8 @@ nonisolated struct ScrollingScreenshotHintState {
         fastFrames = 0
         calmFrames = 0
       }
-    case .invalid: break
+    case .invalid:
+      if automaticScroll { warning = .lostTrack }
     }
   }
 }
@@ -807,10 +806,8 @@ nonisolated struct ScrollingScreenshotHintState {
 #if canImport(CoreGraphics)
 extension ScrollingScreenshotStitcher {
   nonisolated mutating func append(_ image: CGImage, awaitingScrollSettlement: Bool = false) -> Bool {
-    appendResult = .invalid
-    matchedShift = nil
     guard image.width == width, image.height == frameHeight, width > 0, frameHeight > 0,
-          width <= Int.max / 4 / frameHeight else { return false }
+          width <= Int.max / 4 / frameHeight else { return rejectInvalidFrame() }
     let colorSpace = chunks.isEmpty ? ScreenshotColorSpace.rgb(image.colorSpace) : outputColorSpace
     var bytes = [UInt8](repeating: 0, count: width * frameHeight * 4)
     let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
@@ -823,7 +820,8 @@ extension ScrollingScreenshotStitcher {
       context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: frameHeight))
       return true
     }
-    guard drawn, append(rgba: bytes, awaitingScrollSettlement: awaitingScrollSettlement) else { return false }
+    guard drawn else { return rejectInvalidFrame() }
+    guard append(rgba: bytes, awaitingScrollSettlement: awaitingScrollSettlement) else { return false }
     sourceColorSpace = colorSpace
     return true
   }
@@ -1116,32 +1114,43 @@ actor ScrollingScreenshotProcessor {
     let maximumMatchableShift: Int
   }
 
-  enum Failure: Error { case invalidFrame }
+  enum Failure: Error { case invalidFrame, unresolvedGap }
 
   private var stitcher: ScrollingScreenshotStitcher?
   private var needsPreview = false
   private var hintState = ScrollingScreenshotHintState()
+  private var lossBeganAt: ContinuousClock.Instant?
   private let clockOrigin = ContinuousClock.now
 
-  func append(_ image: CGImage, refreshPreview: Bool, maximumPixels: Int,
-              startsAutoScroll: Bool = false, automaticScroll: Bool = false) throws -> Update {
+  func append(_ image: CGImage?, refreshPreview: Bool, maximumPixels: Int,
+              startsAutoScroll: Bool = false, automaticScroll: Bool = false,
+              now: ContinuousClock.Instant = .now) throws -> Update {
     try Task.checkCancellation()
-    guard image.width > 0, image.height > 0, image.width <= maximumPixels / image.height else {
-      throw Failure.invalidFrame
-    }
-    if startsAutoScroll, let current = stitcher {
-      guard image.width == current.width, image.height == current.frameHeight else { throw Failure.invalidFrame }
-      stitcher?.prepareForAutoScroll()
+    let validFrame = image.flatMap { frame in
+      frame.width > 0 && frame.height > 0 && frame.width <= maximumPixels / frame.height ? frame : nil
     }
     if stitcher == nil {
-      stitcher = ScrollingScreenshotStitcher(width: image.width, height: image.height, maximumPixels: maximumPixels)
+      guard let validFrame else { throw Failure.invalidFrame }
+      stitcher = ScrollingScreenshotStitcher(width: validFrame.width, height: validFrame.height, maximumPixels: maximumPixels)
     }
+    if startsAutoScroll { stitcher?.prepareForAutoScroll() }
+    if let lossBeganAt, lossBeganAt.duration(to: now) >= ScrollingScreenshotStitcher.recoveryTimeout {
+      stitcher?.markGap()
+    }
+    let automatic = automaticScroll || startsAutoScroll
     let previousWidth = stitcher!.imageWidth
-    let changed = stitcher!.append(image, awaitingScrollSettlement: automaticScroll)
-    if stitcher!.isTracking, hintState.consecutiveFailures > 0 { hintState = ScrollingScreenshotHintState() }
+    let changed = validFrame.map { stitcher!.append($0, awaitingScrollSettlement: automatic) }
+      ?? stitcher!.rejectInvalidFrame()
+    guard stitcher!.height > 0 else { throw Failure.invalidFrame }
+    if stitcher!.isTracking {
+      lossBeganAt = nil
+      if hintState.consecutiveFailures > 0 || hintState.warning == .lostTrack { hintState = ScrollingScreenshotHintState() }
+    } else if automatic && lossBeganAt == nil {
+      lossBeganAt = now
+    }
     hintState.record(stitcher!.appendResult, shift: stitcher!.matchedShift,
-      maximumShift: stitcher!.maximumMatchableShift, automaticScroll: automaticScroll,
-      now: clockOrigin.duration(to: .now))
+      maximumShift: stitcher!.maximumMatchableShift, automaticScroll: automatic || stitcher!.appendResult == .invalid,
+      now: clockOrigin.duration(to: now))
     needsPreview = needsPreview || changed || previousWidth != stitcher!.imageWidth
     try Task.checkCancellation()
     let capped = stitcher!.capReached
@@ -1158,7 +1167,8 @@ actor ScrollingScreenshotProcessor {
     try Task.checkCancellation()
     guard let stitcher, let thumbnail = stitcher.thumbnail(maximumHeight: 4096) else { return nil }
     return Update(thumbnail: thumbnail, width: stitcher.imageWidth, height: stitcher.height,
-      capReached: stitcher.capReached, showSlowScrollHint: false, warning: .normal,
+      capReached: stitcher.capReached, showSlowScrollHint: !stitcher.isTracking,
+      warning: stitcher.isTracking ? .normal : .lostTrack,
       appendResult: stitcher.appendResult, isTracking: stitcher.isTracking, matchedShift: stitcher.matchedShift,
       maximumMatchableShift: stitcher.maximumMatchableShift)
   }
@@ -1174,9 +1184,11 @@ actor ScrollingScreenshotProcessor {
 
   private func takeExportImages(includePreview: Bool, edit: ScrollingScreenshotEdit?) throws
     -> (CGImage, CGImage?)? {
+    if stitcher?.isTracking == false { throw Failure.unresolvedGap }
     defer {
       stitcher = nil
       needsPreview = false
+      lossBeganAt = nil
       hintState = ScrollingScreenshotHintState()
     }
     try Task.checkCancellation()

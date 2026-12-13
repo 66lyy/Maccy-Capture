@@ -42,6 +42,24 @@ struct PreferencesWindowTests {
     #expect(controller.navigation.retainedPages == [.storage])
   }
 
+  @Test("Command-W closes settings and releases inactive pages")
+  func closesSettingsWithCommandW() throws {
+    let controller = PreferencesWindowController()
+    let window = try #require(controller.window)
+    defer { if window.isVisible { window.close() } }
+    controller.show()
+    controller.navigation.select(.storage)
+    try #require(window.isVisible)
+
+    let event = try #require(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+      context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13
+    ))
+    #expect(window.performKeyEquivalent(with: event))
+    #expect(!window.isVisible)
+    #expect(controller.navigation.retainedPages == [.storage])
+  }
+
   @Test("Preferences navigation renders the selected page without deferred selection")
   func navigationRenderLatency() async throws {
     try #require(AppDelegate.isTesting)
@@ -437,6 +455,29 @@ struct AppLanguageTests {
       "Missing in Traditional: \(Set(simplified.keys).subtracting(traditional.keys).sorted())")
     #expect(Set(traditional.keys).subtracting(simplified.keys).isEmpty,
       "Unexpected Traditional keys: \(Set(traditional.keys).subtracting(simplified.keys).sorted())")
+    #expect(traditional["sc_previousItem"] == "上一個項目")
+    for (key, value) in traditional {
+      #expect(!value.isEmpty && !value.contains("\u{FFFD}"), "Invalid translation: \(key)")
+      if key.hasPrefix("sc_") {
+        #expect(value.rangeOfCharacter(from: .newlines) == nil, "Multiline shortcut: \(key)")
+      }
+      let format = /%(?:[0-9]+\$)?@/
+      #expect(value.matches(of: format).map { String($0.output) }.sorted() ==
+        simplified[key]?.matches(of: format).map { String($0.output) }.sorted(), "Format mismatch: \(key)")
+    }
+  }
+
+  @Test("Traditional Chinese settings are UTF-8 and every key occupies one source line")
+  func traditionalChineseSource() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("Maccy/Settings/zh-Hant.lproj/GeneralSettings.strings")
+    let source = try String(contentsOf: file, encoding: .utf8)
+    var keys = Set<String>()
+    for line in source.split(whereSeparator: \.isNewline) where line.first == "\"" {
+      let entry = try #require(line.wholeMatch(of: /"([^"]+)" = ".*";/))
+      #expect(keys.insert(String(entry.1)).inserted, "Duplicate translation: \(entry.1)")
+    }
+    #expect(source.split(separator: "\n").contains(#""sc_previousItem" = "上一個項目";"#))
   }
 
   @Test("The status item accessibility label uses the app's display name in every shipped locale")

@@ -7,11 +7,21 @@ release_checksums() {
 }
 
 check_release_files() {
-  local zip="$1" dmg="$2" version="$3" build
-  build="$(jq -er '.version' UPDATE-METADATA.json)"
+  local zip="$1" dmg="$2" version="$3" build file
+  for file in "$zip" "$dmg" BUILD-INFO.txt UPDATE-METADATA.json SHA256SUMS.txt; do
+    if [[ ! -f "$file" || ! -s "$file" || -L "$file" ]]; then
+      echo "Missing or invalid release file: $file" >&2
+      exit 2
+    fi
+  done
+  if [[ -L capture-appcast.xml || ( -e capture-appcast.xml && ! -f capture-appcast.xml ) ]]; then
+    echo "Expected a regular appcast file." >&2
+    exit 2
+  fi
+  build="$(jq -er '.version' UPDATE-METADATA.json)" || return
   if [[ ! "$build" =~ ^[0-9]+(\.[0-9]+){0,2}$ ||
     "$zip" != "Maccy-Capture-$version-build$build-${SHA:0:12}-universal.zip" ||
-    "$dmg" != "${zip%.zip}.dmg" || ! -s "$dmg" || ! -s "$zip" ]] ||
+    "$dmg" != "${zip%.zip}.dmg" ]] ||
     ! grep -Fxq "Source revision: $SHA" BUILD-INFO.txt ||
     ! grep -Fxq "Version: $version" BUILD-INFO.txt ||
     ! grep -Fxq "Build version: $build" BUILD-INFO.txt ||
@@ -20,7 +30,7 @@ check_release_files() {
     echo "Release files do not match the expected version, build and source revision." >&2
     exit 2
   fi
-  python3 "$SCRIPT_DIR/generate_update_feed.py" verify --archive "$zip"
+  python3 "$SCRIPT_DIR/generate_update_feed.py" verify --archive "$zip" --print-checksums
 }
 
 require_draft() {
@@ -94,7 +104,7 @@ upload_immutable_asset() {
 }
 
 upload_release_assets() {
-  local zip="$1" dmg="$2" asset_id
+  local zip="$1" dmg="$2" manifest="$3" asset_id checksum name manifest_file manifest_digest
   upload_immutable_asset "$zip"
   upload_immutable_asset "$dmg"
   upload_immutable_asset BUILD-INFO.txt
@@ -108,7 +118,14 @@ upload_release_assets() {
   python3 "$SCRIPT_DIR/generate_update_feed.py" appcast \
     --metadata UPDATE-METADATA.json --repository "$GH_REPO" \
     --asset-id "$asset_id" --archive "$zip" --output capture-appcast.xml
-  release_checksums "$zip" "$dmg" BUILD-INFO.txt UPDATE-METADATA.json capture-appcast.xml > SHA256SUMS.txt
+  manifest="$(LC_ALL=C awk '$2 != "capture-appcast.xml"' <<< "$manifest")"
+  manifest+=$'\n'"$(release_checksums capture-appcast.xml)"
+  release_checksums --check - <<< "$manifest"
+  manifest_file="$(mktemp ./SHA256SUMS.XXXXXX)"
+  printf '%s\n' "$manifest" > "$manifest_file"
+  manifest_digest="$(printf '%s\n' "$manifest" | release_checksums)"
+  mv "$manifest_file" SHA256SUMS.txt
+  manifest+=$'\n'"${manifest_digest%% *}  SHA256SUMS.txt"
   upload_immutable_asset capture-appcast.xml
   upload_immutable_asset SHA256SUMS.txt
   refresh_draft
@@ -119,4 +136,11 @@ upload_release_assets() {
     echo "Draft assets are incomplete or unexpected; not publishing." >&2
     exit 2
   fi
+  while read -r checksum name; do
+    if ! jq -e --arg file "$name" --arg digest "sha256:$checksum" \
+      'any(.assets[]; .name == $file and .digest == $digest)' <<< "$RELEASE" >/dev/null; then
+      echo "Draft checksum mismatch for $name; not publishing." >&2
+      exit 2
+    fi
+  done <<< "$manifest"
 }

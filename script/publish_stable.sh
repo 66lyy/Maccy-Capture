@@ -107,20 +107,21 @@ cd "$DIST_DIR"
 shopt -s nullglob
 ZIPS=(Maccy-Capture-"$VERSION"-*-"${SHA:0:12}"-universal.zip)
 DMGS=(Maccy-Capture-"$VERSION"-*-"${SHA:0:12}"-universal.dmg)
-if [[ "${#ZIPS[@]}" -ne 1 || "${#DMGS[@]}" -ne 1 ]]; then
-  echo "Expected one ZIP and one DMG for $VERSION at $SHA." >&2
+if [[ "${#ZIPS[@]}" -ne 1 || "${#DMGS[@]}" -ne 1 || ! -s SHA256SUMS.txt ]]; then
+  echo "Expected one ZIP, one DMG and SHA256SUMS.txt for $VERSION at $SHA." >&2
   exit 2
 fi
 ZIP="${ZIPS[0]}"
 DMG="${DMGS[0]}"
-check_release_files "$ZIP" "$DMG" "$VERSION"
+VERIFIED_CHECKSUMS="$(check_release_files "$ZIP" "$DMG" "$VERSION")"
+release_checksums --check - <<< "$VERIFIED_CHECKSUMS"
 find_release
 if [[ -z "$RELEASE_API" ]]; then
   gh release create "$RELEASE_TAG" --draft "${TARGET[@]}" --title "Maccy Capture $VERSION" \
     --notes-file "$NOTES"
   find_release
 fi
-upload_release_assets "$ZIP" "$DMG"
+upload_release_assets "$ZIP" "$DMG" "$VERIFIED_CHECKSUMS"
 CURRENT_TAG_SHA="$(resolve_tag)"
 if [[ "$CURRENT_TAG_SHA" != "$SHA" && ( -n "$TAG_SHA" || -n "$CURRENT_TAG_SHA" ) ]]; then
   echo "The release tag changed during publication; not publishing." >&2

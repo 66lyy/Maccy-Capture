@@ -5,7 +5,7 @@ struct CollapsedStackItem<Content: View>: View {
   let index: Int
   let open: Bool
 
-  @State var height: CGFloat = -1
+  @State private var height: CGFloat = 0
   var content: () -> Content
 
   private var offset: Double {
@@ -37,16 +37,7 @@ struct CollapsedStackItem<Content: View>: View {
 
   var body: some View {
     content()
-      .background(
-        GeometryReader { geo in
-          Color.clear
-            .task(id: geo.size.height) {
-              DispatchQueue.main.async {
-                height = geo.size.height
-              }
-            }
-        }
-      )
+      .readHeight($height)
       .offset(y: offset)
       .padding(.bottom, offset)
       .opacity(opacity)

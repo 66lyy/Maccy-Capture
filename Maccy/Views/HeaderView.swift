@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HeaderView: View {
   @State private var appState = AppState.shared
+  @Environment(\.scenePhase) private var scenePhase
 
   let controller: SlideoutController
   @FocusState.Binding var searchFocused: Bool
@@ -44,7 +45,7 @@ struct HeaderView: View {
     }
     .padding(.top, Popup.verticalPadding)
     .padding(.horizontal, 10)
-    .animation(.default.speed(3), value: appState.navigator.leadSelection)
+    .animation(.default.speed(3), value: scenePhase == .active ? appState.navigator.leadSelection : nil)
     .background(.clear)
     .frame(maxHeight: !appState.searchVisible ? 0 : nil, alignment: .top)
     .readHeight(appState, into: \.popup.headerHeight)

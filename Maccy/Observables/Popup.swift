@@ -38,12 +38,12 @@ class Popup {
     22
   }
 
-  var needsResize = false
-  var height: CGFloat = 0
-  var headerHeight: CGFloat = 0
-  var extraTopHeight: CGFloat = 0
-  var extraBottomHeight: CGFloat = 0
-  var footerHeight: CGFloat = 0
+  var height: CGFloat { suitableHeight(for: listHeight) }
+  var listHeight: CGFloat = 0 { didSet { requestResize() } }
+  var headerHeight: CGFloat = 0 { didSet { requestResize() } }
+  var extraTopHeight: CGFloat = 0 { didSet { requestResize() } }
+  var extraBottomHeight: CGFloat = 0 { didSet { requestResize() } }
+  var footerHeight: CGFloat = 0 { didSet { requestResize() } }
 
   var minimumHeight: CGFloat {
     // Reserve space for 3 items
@@ -51,6 +51,7 @@ class Popup {
   }
 
   @ObservationIgnored private var eventsMonitor: Any?
+  @ObservationIgnored private var resizeTask: Task<Void, Never>?
 
   var isMonitoringEvents: Bool { eventsMonitor != nil }
 
@@ -64,6 +65,7 @@ class Popup {
   }
 
   isolated deinit {
+    resizeTask?.cancel()
     deinitEventsMonitor()
   }
 
@@ -123,10 +125,14 @@ class Popup {
     return historyListHeight + headerHeight + extraTopHeight + extraBottomHeight + footerHeight
   }
 
-  func resize(height: CGFloat) {
-    self.height = suitableHeight(for: height)
-    AppState.shared.appDelegate?.panel.verticallyResize(to: preferredHeight(for: self.height))
-    needsResize = false
+  func requestResize() {
+    resizeTask?.cancel()
+    guard let panel = AppState.shared.appDelegate?.panel, panel.isVisible else { return }
+    resizeTask = Task { [weak self, weak panel] in
+      try? await Task.sleep(for: .milliseconds(30))
+      guard !Task.isCancelled, let self, let panel, panel === AppState.shared.appDelegate?.panel else { return }
+      panel.verticallyResize(to: preferredHeight(for: height))
+    }
   }
 
   private func handleFirstKeyDown() {
@@ -157,6 +163,15 @@ class Popup {
   }
 
   private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+    #if DEBUG
+    if AppDelegate.isTesting, event.charactersIgnoringModifiers?.lowercased() == "v",
+       event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
+      if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+        _ = editor.readSelection(from: Clipboard.shared.pasteboard)
+      }
+      return nil
+    }
+    #endif
     if isHotKeyCode(Int(event.keyCode)) {
       if let item = History.shared.pressedShortcutItem {
         AppState.shared.navigator.select(item: item)

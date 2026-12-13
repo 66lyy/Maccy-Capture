@@ -70,7 +70,7 @@ def verify_release(archive):
     metadata_file = directory / "UPDATE-METADATA.json"
     metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
     verify_archive(metadata, archive)
-    manifest = (directory / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
+    manifest = (directory / "SHA256SUMS.txt").read_bytes().decode("ascii").removesuffix("\n").split("\n")
     expected = [f"{metadata['sha256']}  {archive.name}"]
     for path in [archive.with_suffix(".dmg"), directory / "BUILD-INFO.txt", metadata_file]:
         expected.append(f"{archive_digest(path)}  {path.name}")
@@ -79,6 +79,7 @@ def verify_release(archive):
         expected.append(f"{archive_digest(appcast)}  {appcast.name}")
     if sorted(manifest) != sorted(expected):
         raise ValueError("Release checksums are incomplete or inconsistent")
+    return "\n".join(manifest)
 
 
 def create_appcast(metadata, repository, asset_id, archive):
@@ -118,6 +119,7 @@ def main():
     metadata.add_argument("--output", type=pathlib.Path, required=True)
     verify = subparsers.add_parser("verify")
     verify.add_argument("--archive", type=pathlib.Path, required=True)
+    verify.add_argument("--print-checksums", action="store_true")
     appcast = subparsers.add_parser("appcast")
     appcast.add_argument("--metadata", type=pathlib.Path, required=True)
     appcast.add_argument("--repository", required=True)
@@ -130,9 +132,11 @@ def main():
         arguments.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     elif arguments.command == "verify":
         try:
-            verify_release(arguments.archive)
+            checksums = verify_release(arguments.archive)
         except (KeyError, OSError, TypeError, ValueError) as error:
             parser.error(f"Could not verify release: {error}")
+        if arguments.print_checksums:
+            print(checksums)
     else:
         result = create_appcast(
             json.loads(arguments.metadata.read_text(encoding="utf-8")),

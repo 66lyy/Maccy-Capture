@@ -9,17 +9,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   nonisolated static let isTesting = false
   #endif
   var panel: FloatingPanel<ContentView>!
-
-  @objc
-  private lazy var statusItem: NSStatusItem = {
-    let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    statusItem.behavior = .removalAllowed
-    statusItem.button?.action = #selector(performStatusItemClick)
-    statusItem.button?.image = Defaults[.menuIcon].image
-    statusItem.button?.imagePosition = .imageLeft
-    statusItem.button?.target = self
-    return statusItem
-  }()
+  private var statusItem: NSStatusItem?
 
   // Base accessibility label for the status item; kept separate from the optional
   // dynamic `title` (recent copy text) so VoiceOver always announces something
@@ -29,7 +19,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     if isStatusItemDisabled {
       accessibilityLabel += " — \(NSLocalizedString("status_item_disabled_accessibility_suffix", comment: ""))"
     }
-    statusItem.button?.setAccessibilityLabel(accessibilityLabel)
+    panel.statusBarButton?.setAccessibilityLabel(accessibilityLabel)
   }
 
   private var isStatusItemDisabled: Bool {
@@ -37,6 +27,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private var statusItemVisibilityObserver: NSKeyValueObservation?
+  private var statusItemScreenObserver: NSObjectProtocol?
+  private var statusItemGeneration = 0
   private var rejectedDuplicateLaunch = false
   private var isRestarting = false
 
@@ -67,7 +59,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       alert.informativeText = NSLocalizedString("ScreenshotDuplicateHelp", tableName: "GeneralSettings", comment: "")
       alert.addButton(withTitle: NSLocalizedString("ScreenshotQuitCopy", tableName: "GeneralSettings", comment: ""))
       NSApp.activate(ignoringOtherApps: true)
-      alert.runModal()
+      alert.runFocusedModal()
       NSApp.terminate(self)
       return
     }
@@ -97,44 +89,110 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ScreenshotCapture.shared.restorePinnedStacks()
       }
     }
+  }
 
-    statusItemVisibilityObserver = observe(\.statusItem.isVisible, options: .new) { _, change in
-      if let newValue = change.newValue, Defaults[.showInStatusBar] != newValue {
-        Defaults[.showInStatusBar] = newValue
-      }
-    }
-
+  private func observeStatusItemPreferences() {
     Task {
-      for await value in Defaults.updates(.showInStatusBar) {
-        statusItem.isVisible = value
+      for await visible in Defaults.updates(.showInStatusBar) where Defaults[.showInStatusBar] == visible {
+        if #available(macOS 27, *), !visible {
+          removeStatusItem()
+        } else if let statusItem {
+          if statusItem.isVisible != visible { statusItem.isVisible = visible }
+        } else {
+          createStatusItem(visible: visible)
+        }
       }
     }
 
     Task {
       for await value in Defaults.updates(.menuIcon, initial: false) {
-        statusItem.button?.image = value.image
+        panel.statusBarButton?.image = value.image
       }
     }
 
     synchronizeMenuIconText()
     Task {
-      for await value in Defaults.updates(.showRecentCopyInMenuBar) {
-        if value {
-          statusItem.button?.title = AppState.shared.menuIconText
-        } else {
-          statusItem.button?.title = ""
-        }
+      for await showRecentCopy in Defaults.updates(.showRecentCopyInMenuBar, initial: false) {
+        panel.statusBarButton?.title = showRecentCopy ? AppState.shared.menuIconText : ""
       }
     }
 
-    updateStatusItemAccessibilityLabel()
-
     Task {
-      for await _ in Defaults.updates([.ignoreEvents, .ignoreOnlyNextEvent, .enabledPasteboardTypes]) {
-        statusItem.button?.appearsDisabled = isStatusItemDisabled
+      for await _ in Defaults.updates([.ignoreEvents, .ignoreOnlyNextEvent, .enabledPasteboardTypes], initial: false) {
+        panel.statusBarButton?.appearsDisabled = isStatusItemDisabled
         updateStatusItemAccessibilityLabel()
       }
     }
+  }
+
+  private func createStatusItem(visible: Bool) {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    item.behavior = .removalAllowed
+    if item.isVisible != visible { item.isVisible = visible }
+    statusItem = item
+    statusItemGeneration += 1
+    let generation = statusItemGeneration
+    statusItemVisibilityObserver = item.observe(\.isVisible, options: .new) { [weak self] _, change in
+      guard let isVisible = change.newValue else { return }
+      MainActor.assumeIsolated {
+        guard let self, self.statusItemGeneration == generation, Defaults[.showInStatusBar] != isVisible else { return }
+        Defaults[.showInStatusBar] = isVisible
+      }
+    }
+    if #available(macOS 27, *) {
+      waitForStatusItemScreen(generation: generation)
+    } else {
+      configureStatusButton(for: item)
+    }
+  }
+
+  private func removeStatusItem() {
+    guard let statusItem else { return }
+    if let statusItemScreenObserver {
+      NotificationCenter.default.removeObserver(statusItemScreenObserver)
+      self.statusItemScreenObserver = nil
+    }
+    statusItemVisibilityObserver?.invalidate()
+    statusItemVisibilityObserver = nil
+    panel.statusBarButton = nil
+    self.statusItem = nil
+    if statusItem.isVisible { NSStatusBar.system.removeStatusItem(statusItem) }
+  }
+
+  private func waitForStatusItemScreen(generation: Int) {
+    statusItemScreenObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main
+    ) { [weak self] notification in
+      guard let window = notification.object as? NSWindow else { return }
+      MainActor.assumeIsolated {
+        guard !(window is NSPanel), window.level == .statusBar, window.isVisible, window.screen != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+          self?.finishStatusButtonSetup(generation: generation)
+        }
+      }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      self?.finishStatusButtonSetup(generation: generation)
+    }
+  }
+
+  private func finishStatusButtonSetup(generation: Int) {
+    guard statusItemGeneration == generation, let statusItem, let statusItemScreenObserver else { return }
+    NotificationCenter.default.removeObserver(statusItemScreenObserver)
+    self.statusItemScreenObserver = nil
+    configureStatusButton(for: statusItem)
+  }
+
+  private func configureStatusButton(for item: NSStatusItem) {
+    guard let button = item.button else { return }
+    panel.statusBarButton = button
+    button.target = self
+    button.action = #selector(performStatusItemClick)
+    button.image = Defaults[.menuIcon].image
+    button.imagePosition = .imageLeft
+    button.title = Defaults[.showRecentCopyInMenuBar] ? AppState.shared.menuIconText : ""
+    button.appearsDisabled = isStatusItemDisabled
+    updateStatusItemAccessibilityLabel()
   }
 
   func applicationDidFinishLaunching(_ aNotification: Notification) {
@@ -164,11 +222,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     panel = FloatingPanel(
       contentRect: NSRect(origin: .zero, size: Defaults[.windowSize]),
       identifier: Bundle.main.bundleIdentifier ?? "org.p0deje.Maccy",
-      statusBarButton: statusItem.button,
       onClose: { AppState.shared.popup.reset() }
     ) {
       ContentView()
     }
+    observeStatusItemPreferences()
     if !Self.isTesting {
       SoftwareUpdater.shared.start()
     }
@@ -209,7 +267,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       let alert = NSAlert()
       alert.messageText = NSLocalizedString("ScreenshotRestartFailed", tableName: "GeneralSettings", comment: "")
       alert.informativeText = Bundle.main.bundleURL.path
-      alert.runModal()
+      alert.runFocusedModal()
     }
   }
 
@@ -284,7 +342,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     } onChange: {
       DispatchQueue.main.async {
         if Defaults[.showRecentCopyInMenuBar] {
-          self.statusItem.button?.title = AppState.shared.menuIconText
+          self.panel.statusBarButton?.title = AppState.shared.menuIconText
         }
         self.synchronizeMenuIconText()
       }

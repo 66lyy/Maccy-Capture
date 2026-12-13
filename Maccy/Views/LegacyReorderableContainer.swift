@@ -18,6 +18,8 @@ internal struct LegacyDraggableItemModifier<Item: Reorderable>: ViewModifier {
         .onGeometryChange(for: CGSize.self) { proxy in
           proxy.size
         } action: { size in
+          guard size.width.isFinite, size.height.isFinite, size.width >= 0, size.height >= 0,
+                size != dropTargetSize else { return }
           dropTargetSize = size
         }
         .background(

@@ -32,7 +32,9 @@ class HistoryItemContent {
     digest.update(data: Data([value == nil ? 0 : 1]))
     if let value { digest.update(data: value) }
     let fingerprint = Data(digest.finalize())
-    fingerprintDigest = fingerprint
+    if modelContext?.container.configurations.allSatisfy(\.allowsSave) != false {
+      fingerprintDigest = fingerprint
+    }
     return fingerprint
   }
 

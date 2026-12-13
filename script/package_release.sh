@@ -126,6 +126,7 @@ if ! xcodebuild \
   -project "$PROJECT_ROOT/Maccy.xcodeproj" \
   -scheme Maccy \
   -configuration Release \
+  -xcconfig "$PROJECT_ROOT/script/Release.xcconfig" \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$DERIVED_DATA" \
   -onlyUsePackageVersionsFromResolvedFile \

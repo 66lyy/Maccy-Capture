@@ -1,14 +1,20 @@
 import SwiftUI
 
-struct SizeReaderModifier<Value: Equatable & Sendable>: ViewModifier {
-  @Binding var value: Value
-  let mapper: @Sendable (CGSize) -> Value
+struct SizeReaderModifier: ViewModifier {
+  @Environment(\.displayScale) private var displayScale
+  @Binding var value: CGFloat
+  let mapper: @Sendable (CGSize) -> CGFloat
 
   func body(content: Content) -> some View {
     let mapper = mapper
-    return content.onGeometryChange(for: Value.self) { proxy in
-      mapper(proxy.size)
+    let scale = max(1, displayScale)
+    return content.onGeometryChange(for: CGFloat?.self) { proxy in
+      let dimension = mapper(proxy.size)
+      let pixels = dimension * scale
+      guard pixels.isFinite, pixels >= 0 else { return nil }
+      return pixels.rounded() / scale
     } action: { newValue in
+      guard let newValue, value != newValue else { return }
       value = newValue
     }
   }

@@ -1837,6 +1837,24 @@ struct ScreenshotAnnotationTests {
     #expect(window.annotationToolbar.frame == original)
   }
 
+  @Test("Closing an annotation releases its window and canvas")
+  func closedEditorReleased() async throws {
+    weak var releasedWindow: ScreenshotAnnotationWindow?
+    weak var releasedCanvas: ScreenshotAnnotationCanvas?
+    try autoreleasepool {
+      let window = try editor()
+      releasedWindow = window
+      releasedCanvas = window.canvas
+      try #require(releasedCanvas != nil)
+      window.close()
+    }
+    for _ in 0..<100 where releasedWindow != nil || releasedCanvas != nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(releasedWindow == nil)
+    #expect(releasedCanvas == nil)
+  }
+
   private func editor() throws -> ScreenshotAnnotationWindow {
     try #require(ScreenshotAnnotationWindow(
       image: fixture(), visibleFrame: NSRect(x: 0, y: 0, width: 1200, height: 900),

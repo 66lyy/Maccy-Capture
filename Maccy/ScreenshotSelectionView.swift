@@ -1005,6 +1005,8 @@ private final class GlassSelectionLabel: GlassSurfaceView {
     let textSize = label.cell?.cellSize ?? label.intrinsicContentSize
     let size = NSSize(width: min(ceil(textSize.width) + 24, max(0, bounds.width - 16)),
                       height: ceil(textSize.height) + 10)
+    isHidden = size.width <= 20 || size.height + 16 > bounds.height
+    guard !isHidden else { return }
     frame = NSRect(
       x: max(bounds.minX + 8, min(point.x, bounds.maxX - size.width - 8)),
       y: max(bounds.minY + 8, min(point.y, bounds.maxY - size.height - 8)),

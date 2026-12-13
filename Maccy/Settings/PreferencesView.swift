@@ -66,6 +66,15 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
 
 private final class PreferencesWindow: NSWindow {
   override var canBecomeMain: Bool { false }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if event.type == .keyDown, modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+      performClose(nil)
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
 }
 
 @Observable

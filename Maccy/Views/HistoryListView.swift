@@ -105,16 +105,12 @@ struct HistoryListView: View {
         }
         .padding(.top, scrollTopPadding)
         .padding(.bottom, scrollBottomPadding)
-        .task(id: appState.navigator.scrollTarget) {
-          guard appState.navigator.scrollTarget != nil else { return }
-
+        .task(id: scenePhase == .active ? appState.navigator.scrollRequest : nil) {
+          guard scenePhase == .active, let selection = appState.navigator.scrollTarget else { return }
+          let request = appState.navigator.scrollRequest
           try? await Task.sleep(for: .milliseconds(10))
-          guard !Task.isCancelled else { return }
-
-          if let selection = appState.navigator.scrollTarget {
-            proxy.scrollTo(selection)
-            appState.navigator.scrollTarget = nil
-          }
+          guard !Task.isCancelled, request == appState.navigator.scrollRequest else { return }
+          proxy.scrollTo(selection)
         }
         .onChange(of: scenePhase) {
           if scenePhase == .active {
@@ -130,20 +126,7 @@ struct HistoryListView: View {
             appState.preview.cancelAutoOpen()
           }
         }
-        // Calculate the total height inside a scroll view.
-        .background {
-          GeometryReader { geo in
-            Color.clear
-              .task(id: appState.popup.needsResize) {
-                try? await Task.sleep(for: .milliseconds(10))
-                guard !Task.isCancelled else { return }
-
-                if appState.popup.needsResize {
-                  appState.popup.resize(height: geo.size.height)
-                }
-              }
-          }
-        }
+        .readHeight(appState, into: \.popup.listHeight)
       }
       .contentMargins(.leading, 10, for: .scrollIndicators)
       .contentMargins(.top, scrollTopPadding, for: .scrollIndicators)

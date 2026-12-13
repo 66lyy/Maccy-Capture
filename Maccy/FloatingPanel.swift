@@ -105,13 +105,14 @@ class FloatingPanel<Content: View>: NSPanel, NSWindowDelegate {
 
     if popupPosition == .statusItem {
       DispatchQueue.main.async {
+        guard self.isPresented else { return }
         self.statusBarButton?.isHighlighted = true
       }
     }
   }
 
   func verticallyResize(to newHeight: CGFloat) {
-    guard isVisible, newHeight.isFinite, newHeight > 0 else { return }
+    guard isVisible, !inLiveResize, newHeight.isFinite, newHeight > 0, frame.height != newHeight else { return }
     var newSize = frame.size
     newSize.height = newHeight
     var newOrigin = frame.origin

@@ -17,7 +17,9 @@
 "ScreenshotLongPin" = "贴屏";
 "ScreenshotLongEditHint" = "拖动手柄裁剪，在图上涂抹打码。";
 "ScreenshotLongSlowScroll" = "太快了，请慢一点";
-"ScreenshotLongLostTrack" = "跟丢了，请往回滚一点";
+"ScreenshotLongLostTrack" = "画面未接上，已暂停输出。请往回滚到已截取的区域。";
+"ScreenshotLongFinishing" = "正在确认最后一帧…";
+"ScreenshotLongFinishRetry" = "未能确认最后一帧，请停止滚动后重试。";
 "ScreenshotLongAutoUp" = "自动向上";
 "ScreenshotLongAutoDown" = "自动向下";
 "ScreenshotLongAutoActive" = "正在自动滚动，点击屏幕任意位置停止。";

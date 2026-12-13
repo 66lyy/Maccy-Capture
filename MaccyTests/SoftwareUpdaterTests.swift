@@ -463,36 +463,65 @@ struct SoftwareUpdaterTests {
     #expect(cancelledSparkle == 1 && !window.isVisible)
   }
 
-  @Test("Manual check results remain visible until acknowledged", arguments: [false, true])
-  func nativeResultAlert(upToDate: Bool) {
+  enum CheckResult: Sendable {
+    case upToDate, discoveryFailure, updaterFailure
+  }
+
+  @Test("Manual check results remain visible until acknowledged",
+        arguments: [CheckResult.upToDate, .discoveryFailure, .updaterFailure], [false, true])
+  func nativeResultAlert(result: CheckResult, hasHost: Bool) throws {
+    let host = hasHost ? NSWindow(contentRect: NSRect(x: 120, y: 120, width: 400, height: 300),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false) : nil
+    host?.isReleasedWhenClosed = false
+    host?.makeKeyAndOrderFront(nil)
+    defer { host?.close() }
     let driver = UpdateUserDriver(hostBundle: .main, delegate: nil)
     defer { driver.dismissUpdateInstallation() }
-    let message = upToDate ? "Fixture is up to date" : "Fixture release is unavailable"
+    let message = result == .upToDate ? "Fixture is up to date" : "Fixture release is unavailable"
     var sawMessage = false
+    var clicked = false
+    var acknowledgements = 0
+    let deadline = ContinuousClock.now + .seconds(3)
     let acknowledge = Timer(timeInterval: 0.05, repeats: true) { _ in
       MainActor.assumeIsolated {
-        guard let window = NSApp.modalWindow, window.isVisible, let content = window.contentView else { return }
+        if ContinuousClock.now >= deadline {
+          NSApp.abortModal()
+          return
+        }
+        guard !clicked, let window = NSApp.modalWindow, window.isVisible, let content = window.contentView else { return }
         @MainActor func containsMessage(_ view: NSView) -> Bool {
           (view as? NSTextField)?.stringValue == message || view.subviews.contains { containsMessage($0) }
         }
+        guard let button = window.defaultButtonCell?.controlView as? NSButton, button.isEnabled else { return }
+        #expect(acknowledgements == 0)
+        #expect(window.canBecomeKey)
         sawMessage = containsMessage(content)
-        NSApp.stopModal()
+        clicked = true
+        button.performClick(nil)
       }
     }
     defer { acknowledge.invalidate() }
     RunLoop.main.add(acknowledge, forMode: .modalPanel)
     driver.showChecking {}
-    if upToDate {
+    switch result {
+    case .upToDate:
       driver.showUserInitiatedUpdateCheck {}
       let error = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue), userInfo: [
         NSLocalizedDescriptionKey: message, SPUNoUpdateFoundReasonKey: SPUNoUpdateFoundReason.onLatestVersion.rawValue
       ])
-      driver.showUpdateNotFoundWithError(error, acknowledgement: {})
-    } else {
+      driver.showUpdateNotFoundWithError(error) { acknowledgements += 1 }
+    case .discoveryFailure:
       driver.hideChecking()
       driver.showFailure(message: message)
+    case .updaterFailure:
+      driver.showUserInitiatedUpdateCheck {}
+      let error = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.downloadError.rawValue),
+                          userInfo: [NSLocalizedDescriptionKey: message])
+      driver.showUpdaterError(error) { acknowledgements += 1 }
     }
-    #expect(sawMessage)
+    #expect(acknowledgements == (result == .discoveryFailure ? 0 : 1))
+    #expect(sawMessage && clicked)
+    #expect(NSApp.modalWindow == nil)
   }
 
   @Test("A completed check distinguishes latest, incompatible, and a failed check with the same numeric code")
@@ -550,8 +579,8 @@ struct SoftwareUpdaterTests {
     progress: (any UpdateCheckProgress)? = nil,
     load: @escaping (URLRequest) async throws -> (Data, URLResponse)
   ) throws -> SoftwareUpdater {
-    let defaults = try #require(UserDefaults(suiteName: "local.maccy.updates.clock.\(UUID().uuidString)"))
-    defaults.register(defaults: [SoftwareUpdater.automaticChecksKey: enabled])
+    let defaults = try #require(UserDefaults(suiteName: clock.domain))
+    defaults.set(enabled, forKey: SoftwareUpdater.automaticChecksKey)
     return SoftwareUpdater(
       defaults: defaults, load: load, canCheck: { true }, hasActiveCapture: hasActiveCapture, sleep: clock.sleep,
       progress: progress ?? CheckProgress()
@@ -593,8 +622,11 @@ struct SoftwareUpdaterTests {
 
   @MainActor
   private final class CheckClock {
+    let domain = "local.maccy.updates.clock.\(UUID().uuidString)"
     private(set) var delays: [Duration] = []
     private var ticks: [AsyncStream<Void>.Continuation] = []
+
+    deinit { UserDefaults.standard.removePersistentDomain(forName: domain) }
 
     func sleep(_ delay: Duration) async throws {
       let (stream, continuation) = AsyncStream<Void>.makeStream()

@@ -71,6 +71,9 @@ and Esc / ⌘W cancels. Start anywhere and scroll in either direction; revisitin
 Alternatively, choose **Auto-scroll up** or **Auto-scroll down** (requires Accessibility permission).
 If access is missing, copy any partial image you want to keep. **Open System Settings** ends the capture so that Settings itself will not be captured. Allow Maccy Capture in Accessibility, return to the page and start a new capture. Manual scrolling does not require this grant.
 Keep the selection center over the scrollable content. Auto-scroll targets that point without moving the pointer and waits for each step to match before sending another.
+If the first frame is unavailable, capture retries once and reports an error if the retry fails.
+Missing frames or unverified overlaps pause auto-scroll, editing, copying and pinning without discarding stitched rows. If matching fails for a second, scroll back into the captured area to re-anchor.
+Editing, copying and pinning wait up to two seconds for a verified final frame. If the page is still moving or capture stalls, stop scrolling and try the action again. A late frame never completes an expired request.
 Click, scroll manually, drag, or move the pointer more than six points from its starting position to stop without discarding the image. Auto-scroll also stops at a page edge or if matching fails to recover.
 Captures exclude all capture controls; unchanged, blank, or unmatched frames do not extend the image. Sticky headers and footers
 are kept once. The normal selection timeout stops, but display-layout changes still cancel;
@@ -201,6 +204,10 @@ in the synthesized `FloatingPanel` deinitializer on both `arm64` and `x86_64`.
 An explicit empty `FloatingPanel` deinitializer marked `@_optimize(none)` works around
 the crash without adding any cleanup or changing the window lifecycle. Release builds
 retain the project's whole-module `-O` optimization for the rest of the app on both architectures.
+The packaging script passes `-xcconfig script/Release.xcconfig`. Include that option when running
+`xcodebuild` directly from the repository root; Xcode does not load this file automatically.
+It builds only the `Defaults` target as a static library in Release, avoiding the Intel linker's
+ambiguous Objective-C protocol references during the intermediate relocatable link.
 
 After tests pass, `script/package_release.sh` builds a universal Release application
 and verifies its signature, modified bundle identifier, and `arm64` / `x86_64` architectures.
@@ -208,7 +215,7 @@ It produces:
 
 - `Maccy-Capture-VERSION-buildBUILD-REVISION-universal.zip`: `Maccy Capture.app` and license files.
 - A matching `.dmg`: the app, an Applications shortcut, and license files.
-- `SHA256SUMS.txt`: SHA-256 checksums for both packages and the build information.
+- `SHA256SUMS.txt`: SHA-256 checksums for both packages and the build information, plus the update metadata after signing and the appcast at publication.
 - `BUILD-INFO.txt`: version, source revision, architectures, and signing limitations.
 - `UPDATE-METADATA.json`: archive length, SHA-256, build version, and public Ed25519 signature
   for default-branch updates; never a signing secret.
@@ -227,6 +234,8 @@ Successful default-branch builds each publish a separate test build in Releases
 with the ZIP, DMG, `SHA256SUMS.txt`, and `BUILD-INFO.txt`.
 Before creating a draft or uploading files, both release jobs check the signature format and archive digest
 in the update metadata and verify that the checksum list covers the ZIP, DMG, build information, and metadata.
+They run `sha256sum --check SHA256SUMS.txt` (or `shasum -a 256 --check`), keep the original four digests,
+add the appcast digest, recheck all five files and compare all six draft asset digests before publishing.
 The release stays a draft until the signed ZIP, supporting files, and `capture-appcast.xml` upload.
 If an upload is interrupted, rerun the job with the same artifacts. Publishing resumes the matching draft,
 skips assets with matching digests, and retries incomplete uploads. A published release is never overwritten.

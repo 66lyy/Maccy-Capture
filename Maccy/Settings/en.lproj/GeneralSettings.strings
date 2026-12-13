@@ -17,7 +17,9 @@
 "ScreenshotLongPin" = "Pin";
 "ScreenshotLongEditHint" = "Drag handles to crop. Paint on the image to pixelate.";
 "ScreenshotLongSlowScroll" = "Too fast, slow down";
-"ScreenshotLongLostTrack" = "Lost track. Scroll back toward the captured area.";
+"ScreenshotLongLostTrack" = "Missing overlap. Scroll back to the captured area to resume editing or exporting.";
+"ScreenshotLongFinishing" = "Checking the final frame…";
+"ScreenshotLongFinishRetry" = "Final frame not confirmed. Stop scrolling and try again.";
 "ScreenshotLongAutoUp" = "Auto-scroll up";
 "ScreenshotLongAutoDown" = "Auto-scroll down";
 "ScreenshotLongAutoActive" = "Auto-scrolling. Click anywhere to stop.";
