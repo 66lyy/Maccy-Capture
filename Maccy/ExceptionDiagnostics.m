@@ -49,9 +49,11 @@ static NSString *SanitizeStackFrame(NSString *frame) {
   static NSRegularExpression *paths;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    paths = [NSRegularExpression regularExpressionWithPattern:@"(?i:file://)|(?<![\\w.~/-])(?:~/|/)"
+    paths = [NSRegularExpression regularExpressionWithPattern:@"(?i:file:/)|(?<![\\w.~/-])(?:~|\\.{1,2})?/"
       options:0 error:NULL];
   });
+  NSRange newline = [frame rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet];
+  if (newline.location != NSNotFound) frame = [frame substringToIndex:newline.location];
   NSRange path = [paths rangeOfFirstMatchInString:frame options:0 range:NSMakeRange(0, frame.length)];
   if (path.location == NSNotFound) return frame;
   return [[frame substringToIndex:path.location] stringByAppendingString:@"[path]"];

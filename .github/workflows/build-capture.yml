@@ -81,6 +81,15 @@ jobs:
             ENABLE_HARDENED_RUNTIME=NO \
             test 2>&1 | tee "$RUNNER_TEMP/MaccyCapture-tests.log"
 
+      - name: Verify ExceptionDiagnosticsTests ran
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/MaccyCaptureTests.xcresult" --compact |
+            jq -er '[.. | objects | select(.nodeType == "Test Suite" and .name == "ExceptionDiagnosticsTests") | .children[]] |
+              if length > 0 and all(.[]; .result == "Passed") then "ExceptionDiagnosticsTests passed \(length) tests"
+              else error("ExceptionDiagnosticsTests missing, skipped or failed") end'
+
       - name: Package default-branch Release app
         if: >-
           github.event_name != 'pull_request' &&
