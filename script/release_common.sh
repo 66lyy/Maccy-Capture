@@ -38,24 +38,54 @@ require_draft() {
     echo "A published release for $RELEASE_TAG is immutable; refusing to replace it." >&2
     exit 2
   fi
-  if ! jq -e --arg tag "$RELEASE_TAG" --arg sha "$SHA" --arg url "$RELEASE_API" \
-    '.tag_name == $tag and .url == $url and ($sha == "" or .target_commitish == $sha)' <<< "$RELEASE" >/dev/null; then
+  if ! jq -e --arg tag "$RELEASE_TAG" --arg sha "$SHA" --arg url "$RELEASE_API" --argjson id "${RELEASE_API##*/}" \
+    '.tag_name == $tag and .url == $url and .id == $id and ($sha == "" or .target_commitish == $sha)' \
+    <<< "$RELEASE" >/dev/null; then
     echo "The existing draft does not match $RELEASE_TAG at $SHA." >&2
     exit 2
   fi
 }
 
+select_draft() {
+  local prefix="https://api.github.com/repos/$GH_REPO/releases/"
+  RELEASE="$1"
+  RELEASE_API="$(jq -er '.url' <<< "$RELEASE")"
+  if [[ "$RELEASE_API" != "$prefix"* || ! "${RELEASE_API#"$prefix"}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid API URL for release $RELEASE_TAG." >&2
+    exit 2
+  fi
+  require_draft
+}
+
+create_draft() {
+  local title="$1" notes="$2" prerelease="$3" response
+  response="$(gh api "repos/$GH_REPO/releases" --method POST -f tag_name="$RELEASE_TAG" \
+    -f target_commitish="$SHA" -f name="$title" -F body=@"$notes" \
+    -F draft=true -F prerelease="$prerelease" -f make_latest=false)"
+  select_draft "$response"
+}
+
 refresh_draft() {
+  local attempt
   if [[ -z "$RELEASE_API" ]]; then
     echo "Could not locate draft release $RELEASE_TAG." >&2
     exit 2
   fi
-  RELEASE="$(gh api "$RELEASE_API")"
-  require_draft
+  for attempt in 1 2 3; do
+    if RELEASE="$(gh api "$RELEASE_API" 2>&1)"; then
+      require_draft
+      return
+    fi
+    if [[ "$RELEASE" != *"HTTP 404"* || "$attempt" == 3 ]]; then
+      echo "Could not refresh draft release $RELEASE_TAG." >&2
+      exit 2
+    fi
+    sleep "$attempt"
+  done
 }
 
 find_release() {
-  local response prefix
+  local response
   RELEASE_API=""
   RELEASE=""
   if ! response="$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" 2>&1)"; then
@@ -69,24 +99,22 @@ find_release() {
       if length > 1 then error("Multiple matching releases") else .[0] // empty end')"
     if [[ -z "$response" ]]; then return 0; fi
   fi
-  RELEASE_API="$(jq -er '.url' <<< "$response")"
-  prefix="https://api.github.com/repos/$GH_REPO/releases/"
-  if [[ "$RELEASE_API" != "$prefix"* || ! "${RELEASE_API#"$prefix"}" =~ ^[0-9]+$ ]]; then
-    echo "Invalid API URL for release $RELEASE_TAG." >&2
-    exit 2
-  fi
-  RELEASE="$response"
-  require_draft
+  select_draft "$response"
 }
 
 upload_immutable_asset() {
-  local file="$1" state digest expected
+  local file="$1" state digest expected asset_id
   refresh_draft
   state="$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .state' <<< "$RELEASE")"
   case "$state" in
     "") ;;
     starter)
-      gh release delete-asset "$RELEASE_TAG" "$file" --yes
+      asset_id="$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .id' <<< "$RELEASE")"
+      if [[ ! "$asset_id" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Invalid incomplete upload ID for $file." >&2
+        exit 2
+      fi
+      gh api "repos/$GH_REPO/releases/assets/$asset_id" --method DELETE --silent
       ;;
     uploaded)
       digest="$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .digest' <<< "$RELEASE")"
@@ -100,7 +128,8 @@ upload_immutable_asset() {
       exit 2
       ;;
   esac
-  gh release upload "$RELEASE_TAG" "$file"
+  gh api "https://uploads.github.com/repos/$GH_REPO/releases/${RELEASE_API##*/}/assets?name=$file" \
+    --method POST --input "$file" -H 'Content-Type: application/octet-stream' --silent
 }
 
 upload_release_assets() {

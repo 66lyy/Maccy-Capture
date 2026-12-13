@@ -69,13 +69,21 @@ case "$1:$2" in
   api:*/releases\?per_page=100)
     [[ "$3" == --paginate ]]
     if [[ "$FIXTURE_SCENARIO" == list-error ]]; then exit 1; fi
-    echo '[{"tag_name":"unrelated","draft":true}]'
-    if [[ -f "$RUNNER_TEMP/stable-release.json" ]]; then jq -s . "$RUNNER_TEMP/stable-release.json"; fi;;
+    echo '[{"tag_name":"unrelated","draft":true}]';;
   api:https://api.github.com/repos/fixture/capture/releases/99)
+    if [[ "${4:-}" == PATCH ]]; then
+      echo 'release edit' >> "$log"
+      [[ "$*" == *'-F draft=false -F prerelease=false -f make_latest=true'* ]]
+      exit
+    fi
+    if [[ "$FIXTURE_SCENARIO" == missing-id || ( "$FIXTURE_SCENARIO" == delayed-id && ! -f "$RUNNER_TEMP/started" ) ]]; then
+      touch "$RUNNER_TEMP/started"; echo 'HTTP 404: Not Found' >&2; exit 1
+    fi
     if [[ "$FIXTURE_SCENARIO" == published ]]; then jq '.draft = false' "$RUNNER_TEMP/stable-release.json"; exit; fi
     cat "$RUNNER_TEMP/stable-release.json";;
   api:*/commits/tags/*)
-    if [[ "$FIXTURE_SCENARIO" == moved-tag && -f "$RUNNER_TEMP/stable-release.json" ]]; then
+    if [[ ( "$FIXTURE_SCENARIO" == moved-tag && -f "$RUNNER_TEMP/stable-release.json" ) ||
+      ( "$FIXTURE_SCENARIO" == changed-before-creation && $(grep -c '^run download$' "$log") -gt 0 ) ]]; then
       echo "b${FIXTURE_SHA:1}"
     else echo "$FIXTURE_SHA"; fi;;
   api:*/compare/*) echo identical;;
@@ -93,26 +101,34 @@ case "$1:$2" in
     fi
     [[ ! -e "$7/partial" ]]
     cp "$RUNNER_TEMP/dist/"* "$7/";;
-  release:view) echo 123;;
-  release:create)
-    [[ " $* " == *" --verify-tag "* && " $* " == *" --target $FIXTURE_SHA "* ]]
+  api:repos/fixture/capture/releases)
+    echo 'release create' >> "$log"
+    [[ "$3 $4" == '--method POST' && "$*" == *"-f tag_name=$MACCY_RELEASE_TAG -f target_commitish=$FIXTURE_SHA"* ]]
+    [[ "$*" == *'-F draft=true -F prerelease=false -f make_latest=false'* ]]
     target="$FIXTURE_SHA"
     if [[ "$FIXTURE_SCENARIO" == wrong-target ]]; then target="b${FIXTURE_SHA:1}"; fi
-    printf '{"tag_name":"%s","target_commitish":"%s","draft":true,"url":"https://api.github.com/repos/fixture/capture/releases/99","assets":[]}' "$3" "$target" > "$RUNNER_TEMP/stable-release.json";;
-  release:upload)
-    name="$(basename "$4")"
+    printf '{"id":99,"tag_name":"%s","target_commitish":"%s","draft":true,"url":"https://api.github.com/repos/fixture/capture/releases/99","assets":[]}' "$MACCY_RELEASE_TAG" "$target" > "$RUNNER_TEMP/stable-release.json"
+    case "$FIXTURE_SCENARIO" in
+      wrong-id) jq '.id = 98' "$RUNNER_TEMP/stable-release.json";;
+      wrong-repo) jq '.url = "https://api.github.com/repos/fixture/other/releases/99"' "$RUNNER_TEMP/stable-release.json";;
+      wrong-tag) jq '.tag_name = "other"' "$RUNNER_TEMP/stable-release.json";;
+      *) cat "$RUNNER_TEMP/stable-release.json";;
+    esac;;
+  api:https://uploads.github.com/repos/fixture/capture/releases/99/assets\?name=*)
+    echo 'release upload' >> "$log"
+    [[ "$3 $4 $5" == '--method POST --input' && "$6" == "${2##*=}" ]]
+    name="$6"
     if [[ "$FIXTURE_SCENARIO" == incomplete && "$name" == SHA256SUMS.txt ]]; then exit 0; fi
     if [[ "$FIXTURE_SCENARIO" == replaced-during-upload && "$name" == *.dmg ]]; then
-      echo 'changed' >> "$4"
+      echo 'changed' >> "$name"
       shasum -a 256 "${name%.dmg}.zip" "$name" BUILD-INFO.txt UPDATE-METADATA.json > SHA256SUMS.txt
     fi
-    digest="sha256:$(shasum -a 256 "$4" | cut -d ' ' -f 1)"
+    digest="sha256:$(shasum -a 256 "$name" | cut -d ' ' -f 1)"
     if [[ "$FIXTURE_SCENARIO" == wrong-upload && "$name" == SHA256SUMS.txt ]]; then digest='sha256:wrong'; fi
-    if [[ "$FIXTURE_SCENARIO" == changed-during-upload && "$name" == *.dmg ]]; then echo 'changed' >> "$4"; fi
+    if [[ "$FIXTURE_SCENARIO" == changed-during-upload && "$name" == *.dmg ]]; then echo 'changed' >> "$name"; fi
     jq --arg name "$name" --arg digest "$digest" '(.assets | length) as $n | .assets += [{"id": (123 + $n), "name": $name, "state": "uploaded", "digest": $digest}]' \
       "$RUNNER_TEMP/stable-release.json" > "$RUNNER_TEMP/stable-release.next.json"
     mv "$RUNNER_TEMP/stable-release.next.json" "$RUNNER_TEMP/stable-release.json";;
-  release:edit|release:delete-asset) :;;
   *) exit 99;;
 esac
 ''')
@@ -242,6 +258,33 @@ esac
         self.assertIn('does not match', result.stderr)
         self.assertNotIn('release upload', commands)
 
+    def test_draft_creation_binds_the_response_id_even_when_the_release_list_is_stale(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='delayed-id')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands.count('api repos/fixture/capture/releases?per_page=100'), 1)
+        self.assertEqual(commands.count('release create'), 1)
+        self.assertEqual(commands.count('sleep 1'), 1)
+        self.assertEqual(commands.count('release upload'), 6)
+        self.assertEqual(commands.count('release edit'), 1)
+
+    def test_unverified_draft_identity_cannot_receive_assets_or_be_published(self):
+        for scenario in ('wrong-id', 'wrong-repo', 'wrong-tag', 'missing-id'):
+            with self.subTest(scenario=scenario):
+                fixture = UpdateFeedTests()
+                fixture.setUp()
+                self.addCleanup(fixture.doCleanups)
+                result, commands = fixture.run_stable([[fixture.build_run()]], scenario=scenario)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(commands.count('release create'), 1)
+                self.assertNotIn('release upload', commands)
+                self.assertNotIn('release edit', commands)
+
+    def test_stable_rechecks_the_tag_before_draft_creation(self):
+        result, commands = self.run_stable([[self.build_run()]], scenario='changed-before-creation')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('tag changed', result.stderr)
+        self.assertNotIn('release create', commands)
+
     def test_stable_rechecks_draft_before_touching_assets(self):
         result, commands = self.run_stable([[self.build_run()]], scenario='published')
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -307,7 +350,7 @@ esac
             '    print("identical")\n'
             'elif args[0] == "api" and "/actions/workflows/" in args[1]:\n'
             '    print("21 8 completed success")\n'
-            'elif args[:2] == ["api", url]:\n'
+            'elif args == ["api", url]:\n'
             '    if state is None: sys.exit("missing release")\n'
             '    print(json.dumps(state))\n'
             'elif args[:2] == ["run", "download"]:\n'
@@ -315,11 +358,16 @@ esac
             '    target.mkdir(parents=True, exist_ok=True)\n'
             '    source = pathlib.Path(os.environ["RUNNER_TEMP"]) / "dist"\n'
             '    [pathlib.Path(__import__("shutil").copy(path, target)) for path in source.iterdir()]\n'
-            'elif args[:2] == ["release", "create"]:\n'
-            '    state_path.write_text(json.dumps({"tag_name": args[2], "target_commitish": args[args.index("--target") + 1], "draft": True, "url": url, "assets": []}))\n'
-            'elif args[:2] == ["release", "upload"]:\n'
+            'elif args[:4] == ["api", "repos/fixture/capture/releases", "--method", "POST"]:\n'
+            '    fields = dict(arg.split("=", 1) for arg in args if "=" in arg)\n'
+            '    assert fields["draft"] == "true" and fields["prerelease"] == "false"\n'
+            '    state = {"id": 99, "tag_name": fields["tag_name"], "target_commitish": fields["target_commitish"],\n'
+            '             "draft": True, "url": url, "assets": []}\n'
+            '    state_path.write_text(json.dumps(state)); print(json.dumps(state))\n'
+            'elif args[1].startswith("https://uploads.github.com/repos/fixture/capture/releases/99/assets?name="):\n'
             '    state = json.loads(state_path.read_text())\n'
-            '    path = pathlib.Path(args[3])\n'
+            '    path = pathlib.Path(args[args.index("--input") + 1])\n'
+            '    assert args[1].endswith("?name=" + path.name) and args[2:4] == ["--method", "POST"]\n'
             '    existing = next((asset for asset in state["assets"] if asset["name"] == path.name), None)\n'
             '    if existing: sys.exit("immutable asset exists")\n'
             '    asset = {"id": len(state["assets"]) + 1, "name": path.name, "state": "starter", "digest": None}\n'
@@ -328,13 +376,13 @@ esac
             '        sys.exit("simulated interrupted upload")\n'
             '    asset.update(state="uploaded", digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())\n'
             '    state_path.write_text(json.dumps(state))\n'
-            'elif args[:2] == ["release", "delete-asset"]:\n'
-            '    state["assets"] = [asset for asset in state["assets"] if asset["name"] != args[3]]\n'
+            'elif args[:4] == ["api", "repos/fixture/capture/releases/assets/2", "--method", "DELETE"]:\n'
+            '    assert state["assets"][1]["state"] == "starter"\n'
+            '    state["assets"] = [asset for asset in state["assets"] if asset["id"] != 2]\n'
             '    state_path.write_text(json.dumps(state))\n'
-            'elif args[:2] == ["release", "edit"]:\n'
+            'elif args[:4] == ["api", url, "--method", "PATCH"]:\n'
+            '    assert "draft=false" in args and "prerelease=false" in args and "make_latest=true" in args\n'
             '    state["draft"] = False; state_path.write_text(json.dumps(state))\n'
-            'elif args[:2] == ["release", "view"]:\n'
-            '    print(json.dumps(state))\n'
             'else: sys.exit("unexpected gh command: " + repr(args))\n',
             encoding='utf-8')
         mock_gh.chmod(0o700)
@@ -357,9 +405,10 @@ esac
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertFalse(json.loads(release_file.read_text())['draft'])
         recorded = [json.loads(line) for line in commands.read_text().splitlines()]
-        self.assertEqual(sum(command[:2] == ['release', 'create'] for command in recorded), 1)
+        self.assertEqual(sum(command[1] == 'repos/fixture/capture/releases' for command in recorded), 1)
         self.assertEqual(sum(command[1].endswith('commits/heads/master') for command in recorded), 1)
-        self.assertTrue(any(command[:2] == ['release', 'delete-asset'] for command in recorded))
+        self.assertTrue(any(command[1:4] == ['repos/fixture/capture/releases/assets/2', '--method', 'DELETE']
+                            for command in recorded))
 
     def test_stable_does_not_retry_or_publish_corrupt_artifact(self):
         result, commands = self.run_stable([[self.build_run()]], corrupt=True)
@@ -556,8 +605,8 @@ esac
             "store = pathlib.Path(os.environ['ASSET_STORE'])\n"
             "exists = store.exists()\n"
             "assets = json.loads(store.read_text()) if exists else {}\n"
-            "draft_marker = pathlib.Path(os.environ['ASSET_STORE'] + '.draft')\n"
             "release_file = pathlib.Path(os.environ['ASSET_STORE'] + '.release.json')\n"
+            "url = 'https://api.github.com/repos/fixture/capture/releases/99'\n"
             "interrupted = pathlib.Path(os.environ['ASSET_STORE'] + '.interrupted')\n"
             "def snapshot():\n"
             "    store.write_text(json.dumps(assets))\n"
@@ -575,41 +624,48 @@ esac
             "        {'sha': 'a'*40, 'parents': [{}], 'commit': {'message': 'Newest change'}}],\n"
             "        'files': [{'patch': 'x' * 300000}]}))\n"
             "elif arguments == ['api', 'repos/fixture/capture/releases?per_page=100', '--paginate']:\n"
-            "    print(json.dumps([json.loads(release_file.read_text())] if release_file.exists() else []))\n"
-            "elif arguments[0] == 'api' and ('/releases/tags/' in arguments[1] or\n"
-            "        arguments[1] == 'https://api.github.com/repos/fixture/capture/releases/99'):\n"
+            "    print('[]')\n"
+            "    if interrupted.exists(): print(json.dumps([json.loads(release_file.read_text())]))\n"
+            "elif arguments[0] == 'api' and ('/releases/tags/' in arguments[1] or arguments == ['api', url]):\n"
             "    if not release_file.exists():\n"
             "        sys.exit('HTTP 404: Not Found')\n"
             "    release = json.loads(release_file.read_text())\n"
             "    if '/releases/tags/' in arguments[1] and release['draft']: sys.exit('HTTP 404: Not Found')\n"
             "    release['assets'] = list(assets.values())\n"
             "    print(json.dumps(release))\n"
-            "elif arguments[:2] == ['release', 'upload']:\n"
-            "    for path in map(pathlib.Path, arguments[3:]):\n"
-            "        identifier = max([122] + [asset['id'] for asset in assets.values()]) + 1\n"
-            "        if path.name in assets:\n"
-            "            sys.exit('cannot replace an immutable asset')\n"
-            "        assets[path.name] = {'id': identifier, 'name': path.name, 'state': 'uploaded',\n"
-            "            'created_at': '2026-11-20T02:00:00Z',\n"
-            "            'digest': 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()}\n"
-            "        snapshot()\n"
-            "        if path.name.endswith('.zip') and not interrupted.exists():\n"
-            "            assets[path.name]['state'] = 'starter'; assets[path.name]['digest'] = None\n"
-            "            snapshot(); interrupted.touch(); sys.exit('simulated interrupted upload')\n"
-            "elif arguments[:2] == ['release', 'delete-asset']:\n"
-            "    del assets[arguments[3]]\n"
+            "elif arguments[1].startswith('https://uploads.github.com/repos/fixture/capture/releases/99/assets?name='):\n"
+            "    path = pathlib.Path(arguments[arguments.index('--input') + 1])\n"
+            "    assert arguments[1].endswith('?name=' + path.name) and arguments[2:4] == ['--method', 'POST']\n"
+            "    assert 'Content-Type: application/octet-stream' in arguments\n"
+            "    identifier = max([122] + [asset['id'] for asset in assets.values()]) + 1\n"
+            "    if path.name in assets: sys.exit('cannot replace an immutable asset')\n"
+            "    assets[path.name] = {'id': identifier, 'name': path.name, 'state': 'uploaded',\n"
+            "        'created_at': '2026-11-20T02:00:00Z',\n"
+            "        'digest': 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()}\n"
             "    snapshot()\n"
-            "elif arguments[:2] == ['release', 'create']:\n"
-            "    draft_marker.touch()\n"
-            "    release_file.write_text(json.dumps({'tag_name': arguments[2], 'target_commitish': os.environ['GITHUB_SHA'],\n"
-            "        'draft': True, 'url': 'https://api.github.com/repos/fixture/capture/releases/99'}))\n"
+            "    if path.name.endswith('.zip') and not interrupted.exists():\n"
+            "        assets[path.name]['state'] = 'starter'; assets[path.name]['digest'] = None\n"
+            "        snapshot(); interrupted.touch(); sys.exit('simulated interrupted upload')\n"
+            "elif arguments[:4] == ['api', 'repos/fixture/capture/releases/assets/123', '--method', 'DELETE']:\n"
+            "    name = next(name for name, asset in assets.items() if asset['id'] == 123)\n"
+            "    assert assets[name]['state'] == 'starter'\n"
+            "    del assets[name]\n"
             "    snapshot()\n"
-            "elif arguments[:2] == ['release', 'edit']:\n"
-            "    assert '--draft=false' in arguments and '--prerelease' in arguments\n"
+            "elif arguments[:4] == ['api', 'repos/fixture/capture/releases', '--method', 'POST']:\n"
+            "    assert not release_file.exists()\n"
+            "    fields = dict(arg.split('=', 1) for arg in arguments if '=' in arg)\n"
+            "    release = {'tag_name': fields['tag_name'], 'target_commitish': fields['target_commitish'],\n"
+            "        'draft': True, 'id': 99, 'url': url, 'html_url': 'https://github.com/fixture/capture/releases/tag/untagged-abc'}\n"
+            "    release_file.write_text(json.dumps(release)); print(json.dumps(release))\n"
+            "    snapshot()\n"
+            "elif arguments[:4] == ['api', url, '--method', 'PATCH']:\n"
+            "    assert 'draft=false' in arguments and 'prerelease=true' in arguments and 'make_latest=false' in arguments\n"
             "    release = json.loads(release_file.read_text()); release['draft'] = False\n"
             "    release_file.write_text(json.dumps(release))\n"
-            "if '--notes-file' in arguments:\n"
-            "    pathlib.Path(os.environ['NOTES_COPY']).write_text(pathlib.Path(arguments[arguments.index('--notes-file')+1]).read_text())\n",
+            "else: sys.exit('unexpected gh command: ' + repr(arguments))\n"
+            "for argument in arguments:\n"
+            "    if argument.startswith('body=@'):\n"
+            "        pathlib.Path(os.environ['NOTES_COPY']).write_text(pathlib.Path(argument[6:]).read_text())\n",
             encoding="utf-8",
         )
         mock_gh.chmod(0o700)
@@ -634,6 +690,7 @@ esac
             check=False,
         )
         self.assertNotEqual(first_attempt.returncode, 0)
+        self.assertIn('simulated interrupted upload', first_attempt.stderr)
         second_attempt = subprocess.run(
             ["bash", str(repository_root / "script/publish_prerelease.sh")],
             env=environment,
@@ -648,14 +705,14 @@ esac
             ['api', f'repos/fixture/capture/compare/maccy-capture-v2.8.0-build1041.1...{self.revision}']
         ] * 2)
         tag = "maccy-capture-v2.8.0-build1042.1"
-        creates = [c for c in commands if c[:2] == ["release", "create"]]
+        creates = [c for c in commands if c[1:4] == ['repos/fixture/capture/releases', '--method', 'POST']]
         self.assertEqual(len(creates), 1)
-        self.assertEqual(creates[0][2], tag)
-        self.assertIn("Maccy Capture 2.8.0 test build 1042.1", creates[0])
-        for option in ["--draft", "--prerelease", "--latest=false", self.revision]:
+        self.assertIn(f'tag_name={tag}', creates[0])
+        self.assertIn('name=Maccy Capture 2.8.0 test build 1042.1', creates[0])
+        for option in ['draft=true', 'prerelease=true', 'make_latest=false', f'target_commitish={self.revision}']:
             self.assertIn(option, creates[0])
-        build_commands = [c for c in commands if len(c) > 2 and c[2] == tag]
-        build_uploads = [c for c in build_commands if c[1] == "upload"]
+        self.assertEqual(sum(c[1].endswith('releases?per_page=100') for c in commands), 2)
+        build_uploads = [c for c in commands if c[1].startswith('https://uploads.github.com/')]
         self.assertEqual(len(build_uploads), 7, "retry deletes the incomplete starter and re-uploads it once")
         enclosure = ET.parse(distribution / "capture-appcast.xml").find("channel/item/enclosure")
         uploaded_zip = json.loads(asset_store.read_text())[archive.name]
@@ -664,9 +721,8 @@ esac
         self.assertEqual(enclosure.get("length"), str(archive.stat().st_size))
         self.assertEqual(enclosure.get(f"{{{SPARKLE}}}edSignature"), self.signature)
         self.assertTrue(all('--clobber' not in c for c in build_uploads))
-        self.assertGreater(build_commands.index(next(c for c in build_commands if c[1] == 'edit')),
-                           max(i for i, c in enumerate(build_commands) if c[1] == 'upload'))
-        self.assertTrue(any(c[1] == 'delete-asset' and c[3] == archive.name for c in build_commands))
+        self.assertEqual(commands[-1][1:4], ['https://api.github.com/repos/fixture/capture/releases/99', '--method', 'PATCH'])
+        self.assertTrue(any(c[1:4] == ['repos/fixture/capture/releases/assets/123', '--method', 'DELETE'] for c in commands))
         notes = (self.root / "notes.md").read_text()
         self.assertIn("Changes / 更新内容", notes)
         self.assertLess(notes.index('Newest change'), notes.index('First change'))

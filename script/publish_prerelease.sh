@@ -119,12 +119,9 @@ PY
 
 find_release
 if [[ -z "$RELEASE_API" ]]; then
-  gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "$TITLE" \
-    --notes-file "$NOTES_FILE" --draft --prerelease --latest=false
-  find_release
+  create_draft "$TITLE" "$NOTES_FILE" true
 fi
 cd "$DIST_DIR"
 upload_release_assets "$ZIP" "$DMG" "$VERIFIED_CHECKSUMS"
-gh release edit "$RELEASE_TAG" --title "$TITLE" --notes-file "$NOTES_FILE" \
-  --draft=false --prerelease --latest=false
-gh release view "$RELEASE_TAG" --json url --jq '.url'
+gh api "$RELEASE_API" --method PATCH -f name="$TITLE" -F body=@"$NOTES_FILE" \
+  -F draft=false -F prerelease=true -f make_latest=false --jq .html_url

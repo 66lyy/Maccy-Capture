@@ -42,16 +42,13 @@ resolve_tag() {
 # Only a manual run may tag the default branch head.
 TAG_SHA="$(resolve_tag)"
 SHA="$TAG_SHA"
-if [[ -n "$SHA" ]]; then
-  TARGET=(--verify-tag --target "$SHA")
-else
+if [[ -z "$SHA" ]]; then
   find_release
   if [[ -n "$RELEASE_API" ]]; then
     SHA="$(jq -er '.target_commitish' <<< "$RELEASE")"
   else
     SHA="$(gh api "repos/$GH_REPO/commits/heads/$MACCY_DEFAULT_BRANCH" --jq .sha)"
   fi
-  TARGET=(--target "$SHA")
 fi
 if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Could not resolve the release commit." >&2
@@ -115,17 +112,20 @@ ZIP="${ZIPS[0]}"
 DMG="${DMGS[0]}"
 VERIFIED_CHECKSUMS="$(check_release_files "$ZIP" "$DMG" "$VERSION")"
 release_checksums --check - <<< "$VERIFIED_CHECKSUMS"
+verify_tag() {
+  local current
+  current="$(resolve_tag)"
+  if [[ "$current" != "$SHA" && ( -n "$TAG_SHA" || -n "$current" ) ]]; then
+    echo "The release tag changed during publication; not publishing." >&2
+    exit 2
+  fi
+}
+
 find_release
 if [[ -z "$RELEASE_API" ]]; then
-  gh release create "$RELEASE_TAG" --draft "${TARGET[@]}" --title "Maccy Capture $VERSION" \
-    --notes-file "$NOTES"
-  find_release
+  verify_tag
+  create_draft "Maccy Capture $VERSION" "$NOTES" false
 fi
 upload_release_assets "$ZIP" "$DMG" "$VERIFIED_CHECKSUMS"
-CURRENT_TAG_SHA="$(resolve_tag)"
-if [[ "$CURRENT_TAG_SHA" != "$SHA" && ( -n "$TAG_SHA" || -n "$CURRENT_TAG_SHA" ) ]]; then
-  echo "The release tag changed during publication; not publishing." >&2
-  exit 2
-fi
-gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
-gh release view "$RELEASE_TAG" --json url --jq .url
+verify_tag
+gh api "$RELEASE_API" --method PATCH -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
