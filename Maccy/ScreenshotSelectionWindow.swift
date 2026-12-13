@@ -532,11 +532,12 @@ final class ScrollingScreenshotPanel: NSPanel {
     editButton?.isEnabled = canOutput
     directions.isEnabled = image != nil && !isAutoScrolling && !captureCapped && !isFinishing
     speedControl.isEnabled = !isAutoScrolling && !isFinishing
-    let explicitFailure = ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion",
-      "ScreenshotLongAutoClickUnavailable", "ScreenshotLongFinishRetry"].contains(autoHint ?? "")
+    let explicitFailure = ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoTargetChanged",
+      "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoNoMotion", "ScreenshotLongAutoClickUnavailable",
+      "ScreenshotLongFinishRetry"].contains(autoHint ?? "")
     if captureCapped {
       displayedHintKey = "ScreenshotLongLimit"
-    } else if hasGap {
+    } else if hasGap && autoHint != "ScreenshotLongAutoTargetChanged" {
       displayedHintKey = "ScreenshotLongLostTrack"
     } else if isFinishing {
       displayedHintKey = "ScreenshotLongFinishing"

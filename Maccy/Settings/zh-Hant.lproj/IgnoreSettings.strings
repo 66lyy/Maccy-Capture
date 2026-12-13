@@ -1,4 +1,7 @@
 "Title" = "忽略";
+"NoIgnoreRules" = "尚未新增規則";
+"AddIgnoreRule" = "新增規則";
+"RemoveIgnoreRule" = "移除所選規則";
 "ApplicationsTab" = "應用程式";
 "IgnoredAppsDescription" = "可以忽略於特定應用程式的拷貝。\n請注意，此選項並非完全可靠，建議使用忽略剪貼簿類型設定。";
 "IgnoredAllAppsExceptListed" = "忽略除了列表中的所有應用程式";

@@ -27,7 +27,9 @@
 "ScreenshotLongAutoPermission" = "Opening Settings ends this capture. Allow Maccy Capture in Accessibility, then retry.";
 "ScreenshotLongAutoNoMotion" = "Page didn’t move. Center the selection on scrollable content or try the other direction.";
 "ScreenshotLongAutoClickUnavailable" = "Can’t detect stop clicks. Check Accessibility access or scroll manually.";
-"ScreenshotLongAutoTarget" = "No matching window at the center of the selection. Scroll manually.";
+"ScreenshotLongAutoTarget" = "Can’t identify the window under the selection center. Check the selection or scroll manually.";
+"ScreenshotLongAutoTargetChanged" = "The target window changed or is covered. Bring it back into view and retry.";
+"ScreenshotLongAutoEventUnavailable" = "Can’t send a scroll event. Try again or scroll manually.";
 "Title" = "General";
 "PreferencesWindowTitle" = "Settings";
 "ShortcutSettingsTitle" = "Shortcuts";

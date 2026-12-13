@@ -439,29 +439,35 @@ struct AppLanguageTests {
     )
   }
 
-  @Test("Simplified and Traditional Chinese General Settings have matching keys")
-  func chineseGeneralSettingsKeyParity() throws {
+  @Test("Chinese translations cover every English key and use matching formats", arguments: [
+    "Localizable", "GeneralSettings", "AdvancedSettings", "PinsSettings", "IgnoreSettings",
+    "AppearanceSettings", "StorageSettings", "PreviewItemView"
+  ])
+  func chineseKeyParity(resource: String) throws {
     func table(_ localization: String) throws -> [String: String] {
       let path = try #require(Bundle.main.path(forResource: localization, ofType: "lproj"))
-      let file = try #require(Bundle(path: path)?.url(forResource: "GeneralSettings", withExtension: "strings"))
+      let file = try #require(Bundle(path: path)?.url(forResource: resource, withExtension: "strings"))
       let data = try Data(contentsOf: file)
       let propertyList = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
       return try #require(propertyList as? [String: String])
     }
 
+    let english = try table("en")
     let simplified = try table("zh-Hans")
     let traditional = try table("zh-Hant")
+    #expect(Set(english.keys).isSubset(of: Set(traditional.keys)),
+      "Missing English keys: \(Set(english.keys).subtracting(traditional.keys).sorted())")
     #expect(Set(simplified.keys) == Set(traditional.keys),
       "Missing in Traditional: \(Set(simplified.keys).subtracting(traditional.keys).sorted())")
     #expect(Set(traditional.keys).subtracting(simplified.keys).isEmpty,
       "Unexpected Traditional keys: \(Set(traditional.keys).subtracting(simplified.keys).sorted())")
-    #expect(traditional["sc_previousItem"] == "上一個項目")
+    if resource == "GeneralSettings" { #expect(traditional["sc_previousItem"] == "上一個項目") }
     for (key, value) in traditional {
       #expect(!value.isEmpty && !value.contains("\u{FFFD}"), "Invalid translation: \(key)")
       if key.hasPrefix("sc_") {
         #expect(value.rangeOfCharacter(from: .newlines) == nil, "Multiline shortcut: \(key)")
       }
-      let format = /%(?:[0-9]+\$)?@/
+      let format = /%(?:[0-9]+\$)?(?:@|l?d)/
       #expect(value.matches(of: format).map { String($0.output) }.sorted() ==
         simplified[key]?.matches(of: format).map { String($0.output) }.sorted(), "Format mismatch: \(key)")
     }

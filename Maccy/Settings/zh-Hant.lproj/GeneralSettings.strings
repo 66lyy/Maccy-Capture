@@ -27,7 +27,9 @@
 "ScreenshotLongAutoPermission" = "開啟設定會結束此次截圖。在「輔助使用」中允許 Maccy Capture 後重試。";
 "ScreenshotLongAutoNoMotion" = "頁面未移動。請確認選取範圍中央可捲動，或改試另一方向。";
 "ScreenshotLongAutoClickUnavailable" = "無法監聽停止點擊。請檢查輔助使用權限，或改用手動捲動。";
-"ScreenshotLongAutoTarget" = "選取範圍中央沒有相符的目標視窗，可繼續手動捲動。";
+"ScreenshotLongAutoTarget" = "無法辨識選取範圍中央的視窗。請檢查選取範圍或手動捲動。";
+"ScreenshotLongAutoTargetChanged" = "目標視窗已切換或遭遮擋。請將原視窗移回選取範圍中央後再試。";
+"ScreenshotLongAutoEventUnavailable" = "無法傳送捲動事件。請再試一次或手動捲動。";
 "Title" = "一般";
 "LaunchAtLogin" = "登入時啟動";
 "CheckForUpdates" = "自動檢查更新";

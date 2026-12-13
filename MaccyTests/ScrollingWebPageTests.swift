@@ -55,7 +55,7 @@ struct ScrollingWebPageTests {
         let image = try await snapshot(web, size: viewport)
         return image
       }, freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
-      missingAutoScrollPermission: { nil }, requestAutoScrollPermission: { _ in },
+      missingAutoScrollPermission: { nil }, requestAutoScrollPermission: { _ in }, scrollWindowAt: { _ in target },
       postScroll: { _, _, delta in
         guard let cg = ScrollingScreenshotAutoScroll.scrollEvent(at: CGPoint(x: 320, y: 240), delta: delta),
               let event = NSEvent(cgEvent: cg) else { return false }

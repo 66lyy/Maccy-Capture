@@ -21,21 +21,39 @@ enum ScreenshotElementDetection {
     guard !AppDelegate.isTesting else { return [] }
     guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                    kCGNullWindowID) as? [[String: Any]] else { return [] }
-    let ownPID = ProcessInfo.processInfo.processIdentifier
     let windowLevels = Set([CGWindowLevelKey.normalWindow, .floatingWindow, .modalPanelWindow, .popUpMenuWindow]
       .map { Int(CGWindowLevelForKey($0)) })
-    return windows.compactMap { window in
-      guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
-            let id = window[kCGWindowNumber as String] as? CGWindowID,
-            let layer = window[kCGWindowLayer as String] as? Int,
-            windowLevels.contains(layer),
-            let alpha = window[kCGWindowAlpha as String] as? Double, alpha > 0,
-            let bounds = window[kCGWindowBounds as String] as? [String: Any],
-            let rectangle = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-            rectangle.width >= 3, rectangle.height >= 3
-      else { return nil }
-      return Window(pid: pid, frame: rectangle, id: id, layer: layer)
+    return windows.compactMap { info in
+      guard let window = visibleWindow(info), windowLevels.contains(window.layer) else { return nil }
+      return window
     }
+  }
+
+  nonisolated static func scrollWindow(withID id: CGWindowID) -> Window? {
+    guard !AppDelegate.isTesting, id != kCGNullWindowID,
+          let windows = CGWindowListCopyWindowInfo([.optionIncludingWindow, .excludeDesktopElements], id)
+            as? [[String: Any]], let info = windows.first else { return nil }
+    return scrollWindow(from: info, matching: id)
+  }
+
+  nonisolated static func scrollWindow(from info: [String: Any], matching id: CGWindowID) -> Window? {
+    guard info[kCGWindowIsOnscreen as String] as? Bool == true,
+          let window = visibleWindow(info), window.id == id, window.layer >= 0,
+          window.layer < Int(CGWindowLevelForKey(.dockWindow)) || window.layer == Int(CGWindowLevelForKey(.popUpMenuWindow))
+    else { return nil }
+    return window
+  }
+
+  nonisolated private static func visibleWindow(_ info: [String: Any]) -> Window? {
+    guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid > 0, pid != ProcessInfo.processInfo.processIdentifier,
+          let id = info[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID,
+          let layer = info[kCGWindowLayer as String] as? Int,
+          let alpha = info[kCGWindowAlpha as String] as? Double, alpha > 0,
+          let bounds = info[kCGWindowBounds as String] as? [String: Any],
+          let rectangle = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+          rectangle.width >= 3, rectangle.height >= 3
+    else { return nil }
+    return Window(pid: pid, frame: rectangle, id: id, layer: layer)
   }
 
   nonisolated static func rectangles(at point: NSPoint, in windows: [Window]? = nil) -> [NSRect] {

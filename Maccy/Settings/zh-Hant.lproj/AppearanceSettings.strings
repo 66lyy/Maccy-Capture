@@ -1,4 +1,9 @@
 "Title" = "外觀";
+"PlacementSection" = "視窗位置";
+"PreviewSection" = "圖片預覽";
+"InterfaceSection" = "介面元素";
+"MenuIconStyle" = "選單列圖示樣式";
+"SearchFieldVisibility" = "搜尋框顯示時機";
 "PopupAt" = "彈窗位置：";
 "PopupAtCursor" = "滑鼠指標";
 "PopupAtMenuBarIcon" = "選單列圖示";

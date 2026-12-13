@@ -70,7 +70,7 @@ A separate glass panel shows the stitched thumbnail and pixel size. Enter / ⌘C
 and Esc / ⌘W cancels. Start anywhere and scroll in either direction; revisiting captured rows does not duplicate them.
 Alternatively, choose **Auto-scroll up** or **Auto-scroll down** (requires Accessibility permission).
 If access is missing, copy any partial image you want to keep. **Open System Settings** ends the capture so that Settings itself will not be captured. Allow Maccy Capture in Accessibility, return to the page and start a new capture. Manual scrolling does not require this grant.
-Keep the selection center over the scrollable content. Auto-scroll targets that point without moving the pointer and waits for each step to match before sending another.
+Keep the selection center over the scrollable content. Auto-scroll targets the window that receives mouse input there, skipping click-through overlays. macOS may move the pointer to that point. Each step waits for a verified match, and scrolling stops if another window takes over the target.
 If the first frame is unavailable, capture retries once and reports an error if the retry fails.
 Missing frames or unverified overlaps pause auto-scroll, editing, copying and pinning without discarding stitched rows. If matching fails for a second, scroll back into the captured area to re-anchor.
 Editing, copying and pinning wait up to two seconds for a verified final frame. If the page is still moving or capture stalls, stop scrolling and try the action again. A late frame never completes an expired request.

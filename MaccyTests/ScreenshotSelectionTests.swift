@@ -81,12 +81,124 @@ struct ScreenshotSelectionTests {
     #expect(scroll.advance(after: .unchanged, now: start + speed.interval) == .step)
   }
 
+  @Test("Scroll targets must be visible external windows with the exact hit ID and an eligible level")
+  func automaticScrollWindowInfo() {
+    let bounds = NSRect(x: -800, y: -200, width: 800, height: 600)
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    let fixturePID = ownPID == 42 ? pid_t(43) : pid_t(42)
+    let info: [String: Any] = [
+      kCGWindowNumber as String: CGWindowID(17), kCGWindowOwnerPID as String: fixturePID,
+      kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 1.0,
+      kCGWindowBounds as String: bounds.dictionaryRepresentation, kCGWindowLayer as String: 0
+    ]
+    for layer in [0, 1, Int(CGWindowLevelForKey(.utilityWindow)), Int(CGWindowLevelForKey(.popUpMenuWindow))] {
+      var candidate = info
+      candidate[kCGWindowLayer as String] = layer
+      let window = ScreenshotElementDetection.scrollWindow(from: candidate, matching: 17)
+      #expect(window == ScreenshotElementDetection.Window(pid: fixturePID, frame: bounds, id: 17, layer: layer))
+    }
+    #expect(ScreenshotElementDetection.scrollWindow(from: info, matching: 18) == nil)
+    let exclusions: [(CFString, Any?)] = [
+      (kCGWindowIsOnscreen, false), (kCGWindowIsOnscreen, nil), (kCGWindowAlpha, 0.0),
+      (kCGWindowOwnerPID, ownPID), (kCGWindowOwnerPID, pid_t(0)), (kCGWindowLayer, -1),
+      (kCGWindowLayer, Int(CGWindowLevelForKey(.dockWindow))), (kCGWindowLayer, Int(CGWindowLevelForKey(.mainMenuWindow))),
+      (kCGWindowBounds, NSRect.zero.dictionaryRepresentation)
+    ]
+    for (key, value) in exclusions {
+      var candidate = info
+      candidate[key as String] = value
+      #expect(ScreenshotElementDetection.scrollWindow(from: candidate, matching: 17) == nil)
+    }
+  }
+
+  enum ScrollTargetChange: CaseIterable {
+    case missing, resized, replaced, newOwner, movedAway, covered, coveredAfterStep, eventFailure
+  }
+
+  @Test("Auto-scroll follows the live hit through transparent overlays and never transfers to another target",
+        arguments: ScrollTargetChange.allCases)
+  func automaticScrollWindow(change: ScrollTargetChange) async throws {
+    typealias Window = ScreenshotElementDetection.Window
+    let display = ScreenshotSelectionController.Display(frame: NSRect(x: -800, y: 200, width: 800, height: 600),
+      captureFrame: NSRect(x: -800, y: -200, width: 800, height: 600), scale: 2)
+    let target = Window(pid: 42, frame: display.captureFrame, id: 17)
+    let overlay = Window(pid: 43, frame: display.captureFrame, id: 18, layer: 3)
+    let resized = Window(pid: 42, frame: display.captureFrame.insetBy(dx: 2, dy: 2), id: 17, layer: 1)
+    var lookups = 0
+    var posts = 0
+    var armed = false
+    weak var activePanel: ScrollingScreenshotPanel?
+    let monitor = ScrollingScreenshotActivityMonitor(addLocal: { _ in nil }, addGlobal: { _ in nil },
+      installClickStop: { _ in armed = true; return { armed = false } })
+    let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
+      captureRegion: { _, rectangle, _ in
+        if change == .coveredAfterStep && posts > 0 { throw ScreenshotCaptureSession.Failure.captureFailed }
+        return NSImage(size: rectangle.size, flipped: false) { bounds in
+          NSColor.white.setFill(); bounds.fill(); return true
+        }
+      }, freezeDisplays: { _ in [] }, listWindows: { [overlay, target] }, makeScrollMonitor: { monitor },
+      missingAutoScrollPermission: { nil }, scrollWindowAt: { screenPoint in
+        #expect(screenPoint == NSPoint(x: -750, y: 250))
+        #expect(activePanel?.ignoresMouseEvents == true)
+        lookups += 1
+        if change == .missing { return nil }
+        if lookups == 1 { return target }
+        switch change {
+        case .resized, .eventFailure: return resized
+        case .replaced: return Window(pid: target.pid, frame: target.frame, id: 19)
+        case .newOwner: return Window(pid: 44, frame: target.frame, id: target.id)
+        case .movedAway: return Window(pid: target.pid, frame: .zero, id: target.id)
+        case .covered: return overlay
+        case .coveredAfterStep: return posts == 0 ? resized : overlay
+        case .missing: return nil
+        }
+      }, postScroll: { window, point, delta in
+        #expect(window == resized && point == CGPoint(x: -750, y: 350) && delta == -5)
+        posts += 1
+        return change != .eventFailure
+      })
+    defer { controller.cancel() }
+    let selection = Task { try await controller.select(pinImmediately: false) }
+    try await waitForSelection(controller)
+    let window = try #require(controller.windows.first)
+    window.selectionView.beginSelection(at: NSPoint(x: 20, y: 20))
+    window.selectionView.endSelection(at: NSPoint(x: 80, y: 80))
+    window.onLongScreenshot?()
+    let panel = try #require(window.scrollingPanel)
+    activePanel = panel
+    for _ in 0..<200 where panel.image == nil { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(panel.canBeginAutoScroll)
+    panel.onAutoScroll?(.down)
+    for _ in 0..<200 where panel.isAutoScrolling && (posts == 0 || change == .coveredAfterStep) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(lookups == (change == .missing ? 1 : change == .coveredAfterStep ? 3 : 2))
+    #expect(posts == ([.resized, .eventFailure, .coveredAfterStep].contains(change) ? 1 : 0))
+    if change == .coveredAfterStep {
+      #expect(panel.hasGap)
+      panel.onFinish?(false)
+      #expect(!panel.isFinishing && controller.isSelecting)
+    }
+    switch change {
+    case .resized:
+      #expect(panel.isAutoScrolling && armed)
+      panel.onStopAutoScroll?()
+    case .missing: #expect(panel.displayedHintKey == "ScreenshotLongAutoTarget")
+    case .eventFailure: #expect(panel.displayedHintKey == "ScreenshotLongAutoEventUnavailable")
+    default: #expect(panel.displayedHintKey == "ScreenshotLongAutoTargetChanged")
+    }
+    #expect(!armed && !panel.isAutoScrolling && panel.canBeginAutoScroll)
+    controller.cancel()
+    _ = try await selection.value
+  }
+
   @Test("Auto-scroll stop reasons are not overwritten by stale stitching warnings")
   func automaticScrollHintPriority() {
     let panel = ScrollingScreenshotPanel(beside: .zero,
       bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
     defer { panel.close() }
-    for hint in ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoNoMotion"] {
+    for hint in ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoTargetChanged",
+                 "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoNoMotion"] {
       panel.setAutoScrolling(false, hintKey: hint)
       panel.updateHint(capped: false, warning: .lostTrack)
       #expect(panel.displayedHintKey == hint)
@@ -361,6 +473,7 @@ struct ScreenshotSelectionTests {
         return NSImage(cgImage: image, size: NSSize(width: width, height: height))
       }, freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
       missingAutoScrollPermission: { missing }, requestAutoScrollPermission: { requests.append($0) },
+      scrollWindowAt: { _ in target },
       postScroll: { window, point, delta in
         #expect(window == target)
         #expect(point == CGPoint(x: -750, y: 550))
