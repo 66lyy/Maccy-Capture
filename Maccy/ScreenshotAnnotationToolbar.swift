@@ -344,7 +344,10 @@ extension ScreenshotAnnotationWindow {
     } else {
       refreshStyle()
     }
-    canvas?.needsDisplay = true
+    if let canvas {
+      canvas.needsDisplay = true
+      invalidateCursorRects(for: canvas)
+    }
   }
 
   @objc private func selectTool(_ sender: NSButton) {
@@ -368,7 +371,6 @@ extension ScreenshotAnnotationWindow {
     if let selectedTool { canvas?.tool = selectedTool }
     for button in toolButtons { button.isChosen = canvas?.isCroppingPin != true && button.tag == selectedTool?.rawValue }
     refreshStyle()
-    if let canvas { invalidateCursorRects(for: canvas) }
     refreshHistoryButtons()
   }
 

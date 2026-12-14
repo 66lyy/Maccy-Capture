@@ -390,12 +390,16 @@ struct ScreenshotAnnotationTests {
     canvas.beginMark(at: NSPoint(x: 20 * scale, y: 20 * scale))
     canvas.textField?.stringValue = "Sample"
     canvas.commitText()
-    let origin = try #require(document.marks.first?.points.first)
+    let mark = try #require(document.marks.first)
+    let origin = try #require(mark.points.first)
+    let interior = mark.bounds.insetBy(dx: 7 / scale, dy: 7 / scale)
     let before = try bitmap(document)
     var paintedPoint: NSPoint?
     for row in 75..<155 {
       for column in 0..<120 where try color(before, x: column, y: row).redComponent < 0.1 {
-        paintedPoint = NSPoint(x: CGFloat(column) + 0.5, y: 160 - CGFloat(row) - 0.5)
+        let point = NSPoint(x: CGFloat(column) + 0.5, y: 160 - CGFloat(row) - 0.5)
+        guard interior.contains(point) else { continue }
+        paintedPoint = point
         break
       }
       if paintedPoint != nil { break }
@@ -440,7 +444,7 @@ struct ScreenshotAnnotationTests {
     canvas.commitText()
     let original = try #require(document.marks.first)
     #expect(original.fontSize == 18 && canvas.selectedMarkSize(for: .text) == 36)
-    #expect(original.handlePoints.count == 4)
+    #expect(original.handlePoints.count == 8)
 
     let box = original.bounds
     let corner = NSPoint(x: box.maxX * 2, y: box.maxY * 2)
@@ -519,7 +523,7 @@ struct ScreenshotAnnotationTests {
     let document = try #require(ScreenshotAnnotationDocument(image: fixture()))
     let number = ScreenshotAnnotationDocument.Mark(tool: .number, points: [NSPoint(x: 50, y: 50)], text: "1", fontSize: 20)
     let box = number.bounds
-    #expect(number.handlePoints.count == 4)
+    #expect(number.handlePoints.count == 8)
     let grown = number.resized(handle: 2, to: NSPoint(x: box.minX + box.width * 2, y: box.minY + box.height * 2))
     #expect(abs(grown.fontSize - 40) < 0.01)
     #expect(abs(grown.bounds.minX - box.minX) < 0.01 && abs(grown.bounds.minY - box.minY) < 0.01)
@@ -530,7 +534,7 @@ struct ScreenshotAnnotationTests {
     let pen = ScreenshotAnnotationDocument.Mark(
       tool: .pen, points: [NSPoint(x: 10, y: 10), NSPoint(x: 20, y: 30), NSPoint(x: 30, y: 20)]
     )
-    #expect(pen.handlePoints.count == 4)
+    #expect(pen.handlePoints.count == 8)
     let stretched = pen.resized(handle: 2, to: NSPoint(x: 50, y: 50))
     #expect(stretched.points == [NSPoint(x: 10, y: 10), NSPoint(x: 30, y: 50), NSPoint(x: 50, y: 30)])
     #expect(stretched.lineWidth == pen.lineWidth)
@@ -547,8 +551,46 @@ struct ScreenshotAnnotationTests {
     #expect(canvas.isMovingMark)
     canvas.endMark(at: NSPoint(x: 50, y: 50))
     #expect(document.marks.first?.points == stretched.points)
+    canvas.beginMark(at: NSPoint(x: 50, y: 20))
+    canvas.endMark(at: NSPoint(x: 70, y: 60))
+    #expect(document.marks.first?.points == [NSPoint(x: 10, y: 10), NSPoint(x: 40, y: 50), NSPoint(x: 70, y: 30)])
+    document.undo()
+    #expect(document.marks.first?.points == stretched.points)
     document.undo()
     #expect(document.marks.first?.points == pen.points)
+  }
+
+  @Test("Edge drags scale text and numbers uniformly around the opposite edge midpoint",
+        arguments: [ScreenshotAnnotationDocument.Tool.text, .number])
+  func resizeFontByEdge(tool: ScreenshotAnnotationDocument.Tool) throws {
+    let document = try #require(ScreenshotAnnotationDocument(image: fixture()))
+    let canvas = ScreenshotAnnotationCanvas(document: document)
+    canvas.frame = NSRect(origin: .zero, size: document.imageSize)
+    canvas.imageInset = 0
+    canvas.tool = tool
+    let mark = ScreenshotAnnotationDocument.Mark(
+      tool: tool, points: [NSPoint(x: 80, y: 70)], text: tool == .number ? "1" : "Size", fontSize: 20
+    )
+    #expect(document.append(mark))
+    let box = mark.bounds
+    let center = NSPoint(x: box.midX, y: box.midY)
+    canvas.beginMark(at: center)
+    canvas.endMark(at: center)
+    canvas.beginMark(at: NSPoint(x: box.maxX, y: box.midY))
+    canvas.endMark(at: NSPoint(x: box.maxX + box.width, y: box.midY + 50))
+    let grown = try #require(document.marks.first)
+    #expect(abs(grown.fontSize - 40) < 0.01)
+    #expect(abs(grown.bounds.minX - box.minX) < 0.01 && abs(grown.bounds.midY - box.midY) < 0.01)
+
+    canvas.beginMark(at: NSPoint(x: grown.bounds.midX, y: grown.bounds.maxY))
+    canvas.endMark(at: NSPoint(x: grown.bounds.midX - 50, y: grown.bounds.midY))
+    let shrunk = try #require(document.marks.first)
+    #expect(abs(shrunk.fontSize - 20) < 0.01)
+    #expect(abs(shrunk.bounds.midX - grown.bounds.midX) < 0.01 && abs(shrunk.bounds.minY - grown.bounds.minY) < 0.01)
+
+    canvas.beginMark(at: NSPoint(x: shrunk.bounds.minX, y: shrunk.bounds.midY))
+    canvas.endMark(at: NSPoint(x: shrunk.bounds.maxX + 20, y: shrunk.bounds.midY))
+    #expect(document.marks.first?.fontSize == ScreenshotAnnotationDocument.Mark.minimumFontSize)
   }
 
   @Test("The size slider resizes the selected mark of its kind in one undo step per drag")
@@ -737,16 +779,27 @@ struct ScreenshotAnnotationTests {
       window.annotationToolbar.convert(window.pinButton.bounds, from: window.pinButton)
     ))
     #expect(!window.undoButton.isEnabled)
-    window.canvas.tool = .rectangle
-    window.canvas.beginMark(at: NSPoint(x: window.canvas.bounds.midX, y: window.canvas.bounds.midY))
-    window.canvas.endMark(at: NSPoint(x: window.canvas.bounds.midX + 80, y: window.canvas.bounds.midY + 40))
+    window.chooseTool(.rectangle)
+    let start = NSPoint(x: 220, y: 160)
+    window.canvas.beginMark(at: start)
+    window.canvas.endMark(at: NSPoint(x: 500, y: 320))
     #expect(window.undoButton.isEnabled)
     window.undoButton.performClick(nil)
     #expect(window.redoButton.isEnabled)
     window.redoButton.performClick(nil)
     #expect(window.canvas.document.marks.count == 1)
+    window.canvas.beginMark(at: start)
+    window.canvas.endMark(at: start)
+    #expect(window.canvas.selectedMarkIndex == 0)
     let representation = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
     content.cacheDisplay(in: content.bounds, to: representation)
+    // The hidden panel's layer cache can omit the canvas. Render its selection into the preview directly.
+    let context = try #require(NSGraphicsContext(bitmapImageRep: representation))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    context.cgContext.translateBy(x: window.canvas.frame.minX, y: window.canvas.frame.minY)
+    window.canvas.draw(window.canvas.bounds)
+    NSGraphicsContext.restoreGraphicsState()
     try representation.representation(using: .png, properties: [:])?.write(
       to: URL(fileURLWithPath: "/private/tmp/maccy-annotation-editor-synthetic.png")
     )
@@ -955,11 +1008,11 @@ struct ScreenshotAnnotationTests {
     let original = NSRect(x: 40, y: 40, width: 60, height: 60)
     #expect(document.marks.first?.shapeBounds == original)
 
-    canvas.beginMark(at: NSPoint(x: 40, y: 70))
+    canvas.beginMark(at: NSPoint(x: 70, y: 70))
     #expect(canvas.isMovingMark)
-    canvas.updateMark(to: NSPoint(x: 50, y: 75))
+    canvas.updateMark(to: NSPoint(x: 80, y: 75))
     #expect(document.marks.first?.shapeBounds == original)
-    canvas.endMark(at: NSPoint(x: 60, y: 90))
+    canvas.endMark(at: NSPoint(x: 90, y: 90))
     let moved = NSRect(x: 60, y: 60, width: 60, height: 60)
     #expect(document.marks.count == 1 && document.marks.first?.shapeBounds == moved)
 
@@ -971,7 +1024,7 @@ struct ScreenshotAnnotationTests {
 
     canvas.beginMark(at: NSPoint(x: 150, y: 100))
     canvas.endMark(at: NSPoint(x: 400, y: 100))
-    #expect(document.marks.first?.shapeBounds.maxX == 240)
+    #expect(document.marks.first?.shapeBounds == NSRect(x: 60, y: 60, width: 180, height: 80))
     document.undo()
     #expect(document.marks.first?.shapeBounds == resized)
     document.undo()
@@ -991,9 +1044,45 @@ struct ScreenshotAnnotationTests {
     canvas.tool = .arrow
     canvas.beginMark(at: NSPoint(x: 10, y: 10))
     canvas.endMark(at: NSPoint(x: 30, y: 20))
+    #expect(document.marks.last?.handlePoints.count == 2)
     canvas.beginMark(at: NSPoint(x: 30, y: 20))
     canvas.endMark(at: NSPoint(x: 35, y: 50))
     #expect(document.marks.last?.points == [NSPoint(x: 10, y: 10), NSPoint(x: 35, y: 50)])
+  }
+
+  @Test("Dragging anywhere along a selected edge changes only that edge at canvas scale",
+        arguments: [ScreenshotAnnotationDocument.Tool.rectangle, .ellipse, .magnifier, .redact, .mosaic])
+  func resizeByEdge(tool: ScreenshotAnnotationDocument.Tool) throws {
+    let document = try #require(ScreenshotAnnotationDocument(image: fixture()))
+    let canvas = ScreenshotAnnotationCanvas(document: document)
+    canvas.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
+    canvas.imageInset = 0
+    canvas.tool = tool
+    func drag(_ start: NSPoint, _ end: NSPoint) {
+      canvas.beginMark(at: start)
+      canvas.endMark(at: end)
+    }
+    drag(NSPoint(x: 300, y: 220), NSPoint(x: 80, y: 60))
+    let original = try #require(document.marks.first)
+    #expect(original.handlePoints.count == 8)
+    let revision = document.revision
+    canvas.beginMark(at: NSPoint(x: 80, y: 100))
+    canvas.updateMark(to: NSPoint(x: 20, y: 140))
+    canvas.endMark(at: NSPoint(x: 80, y: 180))
+    #expect(document.revision == revision && document.marks.first?.points == original.points)
+
+    drag(NSPoint(x: 77, y: 100), NSPoint(x: 57, y: 130))
+    #expect(document.marks.first?.bounds == NSRect(x: 30, y: 30, width: 120, height: 80))
+    drag(NSPoint(x: 300, y: 170), NSPoint(x: 260, y: 200))
+    #expect(document.marks.first?.bounds == NSRect(x: 30, y: 30, width: 100, height: 80))
+    drag(NSPoint(x: 130, y: 60), NSPoint(x: 190, y: 40))
+    let beforeTop = NSRect(x: 30, y: 20, width: 100, height: 90)
+    #expect(document.marks.first?.bounds == beforeTop)
+    drag(NSPoint(x: 200, y: 220), NSPoint(x: 120, y: 180))
+    #expect(document.marks.first?.bounds == NSRect(x: 30, y: 20, width: 100, height: 70))
+    #expect(document.marks.count == 1 && document.revision == revision + 4)
+    document.undo()
+    #expect(document.marks.first?.bounds == beforeTop)
   }
 
   @Test("A handle drag records one edit, and returning to the start records none",
@@ -1031,22 +1120,74 @@ struct ScreenshotAnnotationTests {
     #expect(document.marks.isEmpty && !document.canUndo)
   }
 
+  @Test("Small outlines keep separate move and edge targets after switching tools")
+  func smallMarkMouseDrag() throws {
+    let window = try editor()
+    defer { window.close() }
+    let canvas = try #require(window.canvas)
+    func event(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
+      try #require(NSEvent.mouseEvent(
+        with: type, location: canvas.convert(NSPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+      ))
+    }
+    canvas.tool = .rectangle
+    canvas.beginMark(at: NSPoint(x: 90, y: 90))
+    canvas.endMark(at: NSPoint(x: 102, y: 102))
+    window.chooseTool(.arrow)
+    canvas.mouseDown(with: try event(.leftMouseDown, 96, 96))
+    canvas.mouseUp(with: try event(.leftMouseUp, 126, 108))
+    let moved = NSRect(x: 40, y: 34, width: 4, height: 4)
+    #expect(canvas.document.marks.first?.bounds == moved)
+    canvas.mouseDown(with: try event(.leftMouseDown, 132, 108))
+    canvas.mouseDragged(with: try event(.leftMouseDragged, 141, 120))
+    #expect(canvas.document.marks.first?.bounds == moved)
+    canvas.mouseUp(with: try event(.leftMouseUp, 144, 120))
+    #expect(canvas.document.marks.first?.bounds == NSRect(x: 40, y: 34, width: 8, height: 4))
+    window.undoMark()
+    #expect(canvas.document.marks.first?.bounds == moved)
+  }
+
+  @Test("Straight pen strokes resize along their length and move from the middle", arguments: [true, false])
+  func straightPenResize(horizontal: Bool) throws {
+    let document = try #require(ScreenshotAnnotationDocument(image: fixture()))
+    let canvas = ScreenshotAnnotationCanvas(document: document)
+    canvas.frame = NSRect(origin: .zero, size: document.imageSize)
+    canvas.imageInset = 0
+    func point(_ distance: CGFloat) -> NSPoint {
+      horizontal ? NSPoint(x: distance, y: 20) : NSPoint(x: 20, y: distance)
+    }
+    #expect(document.append(.init(tool: .pen, points: [point(28), point(24), point(20)])))
+    canvas.beginMark(at: point(24))
+    canvas.endMark(at: point(24))
+    canvas.beginMark(at: point(24))
+    canvas.endMark(at: point(34))
+    #expect(document.marks.first?.points == [point(38), point(34), point(30)])
+    canvas.beginMark(at: point(38))
+    canvas.endMark(at: NSPoint(x: 80, y: 80))
+    #expect(document.marks.first?.points == [point(80), point(55), point(30)])
+  }
+
   @Test("Fine moves and resizes stay on source pixels at Retina and fractional canvas scales")
   func markGesturePixelAlignment() throws {
     let document = try #require(ScreenshotAnnotationDocument(image: fixture()))
     let canvas = ScreenshotAnnotationCanvas(document: document)
     canvas.imageInset = 0
+    canvas.tool = .rectangle
     let original = [NSPoint(x: 40, y: 40), NSPoint(x: 100, y: 100)]
     #expect(document.append(.init(tool: .rectangle, points: original)))
     var expected = original
     let scales: [CGFloat] = [0.5, 0.7, 2, 0.5]
-    for scale in scales {
+    for (index, scale) in scales.enumerated() {
       canvas.frame = NSRect(x: 0, y: 0, width: 240 * scale, height: 160 * scale)
       func viewPoint(_ point: NSPoint) -> NSPoint {
         NSPoint(x: canvas.imageRect.minX + point.x * scale, y: canvas.imageRect.minY + point.y * scale)
       }
 
-      let grab = NSPoint(x: expected[0].x, y: (expected[0].y + expected[1].y) / 2)
+      let grab = NSPoint(
+        x: index == 0 ? expected[0].x : (expected[0].x + expected[1].x) / 2,
+        y: (expected[0].y + expected[1].y) / 2
+      )
       canvas.beginMark(at: viewPoint(grab))
       for step in 1..<64 {
         let fraction = CGFloat(step) / 64

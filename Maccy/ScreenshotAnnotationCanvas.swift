@@ -6,11 +6,21 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
     let index: Int
     let start: NSPoint
     let original: ScreenshotAnnotationDocument.Mark
-    let handle: Int?
+    let handle: ResizeHandle?
     var current: ScreenshotAnnotationDocument.Mark
   }
 
+  private struct ResizeHandle {
+    let index: Int
+    let point: NSPoint
+    let hitRect: NSRect
+    let cursor: NSCursor
+  }
+
   private static let handleSize: CGFloat = 8
+  private static let handleReach = handleSize / 2 + 2
+  private var canEditMarks: Bool { !isCroppingPin && tool != .pen && tool != .eraser }
+  private var drawingCursor: NSCursor { tool == .text && !isCroppingPin ? .iBeam : .crosshair }
 
   let document: ScreenshotAnnotationDocument
   var onChange: (() -> Void)?
@@ -75,7 +85,60 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
   override var mouseDownCanMoveWindow: Bool { false }
 
   override func resetCursorRects() {
-    addCursorRect(imageRect, cursor: tool == .text && !isCroppingPin ? .iBeam : .crosshair)
+    addCursorRect(imageRect, cursor: drawingCursor)
+    guard canEditMarks, let index = selectedMarkIndex else { return }
+    let mark = markDrag?.current ?? document.marks[index]
+    if let area = moveArea(for: mark) { addCursorRect(area, cursor: .openHand) }
+    for handle in resizeHandles(for: mark) {
+      let rect = handle.hitRect.intersection(visibleRect)
+      if !rect.isEmpty { addCursorRect(rect, cursor: handle.cursor) }
+    }
+  }
+
+  private func resizeHandles(for mark: ScreenshotAnnotationDocument.Mark) -> [ResizeHandle] {
+    let origin = imageRect.origin, scale = imageScale
+    guard scale > 0 else { return [] }
+    let points = mark.handlePoints
+    let endpoints = points.count == 2
+    guard endpoints || points.count == 8 else { return [] }
+    let centers = points.map { NSPoint(x: origin.x + $0.x * scale, y: origin.y + $0.y * scale) }
+    let first = centers[0], opposite = centers[endpoints ? 1 : 2]
+    let horizontal = abs(opposite.x - first.x) >= abs(opposite.y - first.y)
+
+    // Keep the middle draggable. For lines, split only along the longer axis.
+    func span(_ coordinate: CGFloat, between a: CGFloat, and b: CGFloat, split: Bool) -> ClosedRange<CGFloat> {
+      let reach = Self.handleReach
+      guard split else { return (coordinate - reach)...(coordinate + reach) }
+      let lower = min(a, b), upper = max(a, b)
+      let inset = min(reach, (upper - lower) / 4)
+      if coordinate == lower { return (lower - reach)...(lower + inset) }
+      if coordinate == upper { return (upper - inset)...(upper + reach) }
+      return (lower + inset)...(upper - inset)
+    }
+    return points.indices.map { index in
+      let x = span(centers[index].x, between: first.x, and: opposite.x, split: !endpoints || horizontal)
+      let y = span(centers[index].y, between: first.y, and: opposite.y, split: !endpoints || !horizontal)
+      let rect = NSRect(x: x.lowerBound, y: y.lowerBound, width: x.upperBound - x.lowerBound,
+                        height: y.upperBound - y.lowerBound)
+      let cursor: NSCursor
+      if mark.tool == .arrow {
+        cursor = .crosshair
+      } else if endpoints {
+        cursor = horizontal ? .resizeLeftRight : .resizeUpDown
+      } else if #available(macOS 15.0, *) {
+        let positions: [NSCursor.FrameResizePosition] = [
+          .bottomLeft, .bottomRight, .topRight, .topLeft, .bottom, .right, .top, .left
+        ]
+        cursor = .frameResize(position: positions[index], directions: .all)
+      } else {
+        switch index {
+        case 4, 6: cursor = .resizeUpDown
+        case 5, 7: cursor = .resizeLeftRight
+        default: cursor = .crosshair
+        }
+      }
+      return ResizeHandle(index: index, point: points[index], hitRect: rect, cursor: cursor)
+    }
   }
 
   override func draw(_ dirtyRect: NSRect) {
@@ -154,9 +217,12 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
     outline.setLineDash([4, 3], count: 2, phase: 0)
     NSColor.controlAccentColor.setStroke()
     outline.stroke()
-    for point in mark.handlePoints.map(view) {
+    let points = mark.handlePoints
+    let span = points.count == 2 ? max(frame.width, frame.height) : min(frame.width, frame.height)
+    let size = min(Self.handleSize, max(3, span / 4))
+    for point in points.map(view) {
       let handle = NSBezierPath(rect: NSRect(
-        x: point.x - Self.handleSize / 2, y: point.y - Self.handleSize / 2, width: Self.handleSize, height: Self.handleSize
+        x: point.x - size / 2, y: point.y - size / 2, width: size, height: size
       ))
       NSColor.white.setFill()
       handle.fill()
@@ -202,7 +268,7 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
       return
     }
     updateMark(to: point)
-    if isMovingMark { NSCursor.closedHand.set() }
+    if let drag = markDrag { (drag.handle?.cursor ?? .closedHand).set() }
   }
 
   override func mouseUp(with event: NSEvent) {
@@ -214,9 +280,18 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
       changed()
       return
     }
+    let point = convert(event.locationInWindow, from: nil)
     let wasMoving = isMovingMark
-    endMark(at: convert(event.locationInWindow, from: nil))
-    if wasMoving { (tool == .text ? NSCursor.iBeam : NSCursor.crosshair).set() }
+    endMark(at: point)
+    if wasMoving {
+      if let handle = resizeHandle(at: point) {
+        handle.cursor.set()
+      } else if let index = selectedMarkIndex, moveArea(for: document.marks[index])?.contains(point) == true {
+        NSCursor.openHand.set()
+      } else {
+        drawingCursor.set()
+      }
+    }
   }
 
   override func rightMouseDown(with event: NSEvent) {
@@ -224,16 +299,16 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
   }
 
   func beginMark(at point: NSPoint) {
-    if tool != .pen, tool != .eraser, let handle = handleDrag(at: point) {
+    if let index = selectedMarkIndex, let handle = resizeHandle(at: point) {
       onBeginMark?()
-      markDrag = handle
+      let mark = document.marks[index]
+      markDrag = MarkDrag(index: index, start: point, original: mark, handle: handle, current: mark)
       needsDisplay = true
       return
     }
     guard let imagePoint = imagePoint(at: point) else { return }
     onBeginMark?()
-    if tool != .pen, tool != .eraser,
-       let index = document.markIndex(at: imagePoint, tolerance: (tool == .text ? 3 : 4) / imageScale) {
+    if canEditMarks, let index = movableMark(at: point, imagePoint: imagePoint) {
       let mark = document.marks[index]
       markDrag = MarkDrag(index: index, start: point, original: mark, handle: nil, current: mark)
       needsDisplay = true
@@ -258,15 +333,28 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
     needsDisplay = true
   }
 
-  private func handleDrag(at point: NSPoint) -> MarkDrag? {
-    guard let index = selectedMarkIndex, imageScale > 0 else { return nil }
-    let mark = document.marks[index]
-    let origin = imageRect.origin
-    let reach = Self.handleSize / 2 + 2
-    guard let handle = mark.handlePoints.firstIndex(where: {
-      hypot(origin.x + $0.x * imageScale - point.x, origin.y + $0.y * imageScale - point.y) <= reach
-    }) else { return nil }
-    return MarkDrag(index: index, start: point, original: mark, handle: handle, current: mark)
+  private func moveArea(for mark: ScreenshotAnnotationDocument.Mark) -> NSRect? {
+    guard mark.tool == .rectangle || mark.tool == .ellipse || mark.tool == .pen else { return nil }
+    let box = mark.bounds, scale = imageScale
+    let frame = NSRect(x: imageRect.minX + box.minX * scale, y: imageRect.minY + box.minY * scale,
+                       width: box.width * scale, height: box.height * scale)
+    guard !frame.isEmpty else { return nil }
+    let interior = frame.insetBy(dx: min(Self.handleReach, frame.width / 4), dy: min(Self.handleReach, frame.height / 4))
+    // Leave room to draw inside an outline with another tool, keeping its center draggable.
+    if mark.tool == tool { return interior }
+    return interior.intersection(NSRect(x: frame.midX - 8, y: frame.midY - 8, width: 16, height: 16))
+  }
+
+  private func movableMark(at point: NSPoint, imagePoint: NSPoint) -> Int? {
+    let tolerance = (tool == .text ? 3 : 4) / imageScale
+    if let index = document.markIndex(at: imagePoint, tolerance: tolerance) { return index }
+    guard let index = selectedMarkIndex, moveArea(for: document.marks[index])?.contains(point) == true else { return nil }
+    return index
+  }
+
+  private func resizeHandle(at point: NSPoint) -> ResizeHandle? {
+    guard canEditMarks, let index = selectedMarkIndex else { return nil }
+    return resizeHandles(for: document.marks[index]).first { $0.hitRect.contains(point) }
   }
 
   func updateMark(to point: NSPoint) {
@@ -276,7 +364,7 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
       if point == drag.start {
         markDrag?.current = drag.original
       } else if let handle = drag.handle {
-        let start = drag.original.handlePoints[handle]
+        let start = handle.point
         let size = document.imageSize
         let snapsHandle = drag.original.tool.styleKind != .font
         func coordinate(_ origin: CGFloat, by delta: CGFloat, limit: CGFloat) -> CGFloat {
@@ -286,7 +374,7 @@ final class ScreenshotAnnotationCanvas: NSView, NSTextFieldDelegate {
         }
         let target = NSPoint(x: coordinate(start.x, by: dx, limit: size.width),
                              y: coordinate(start.y, by: dy, limit: size.height))
-        markDrag?.current = target == start ? drag.original : drag.original.resized(handle: handle, to: target)
+        markDrag?.current = target == start ? drag.original : drag.original.resized(handle: handle.index, to: target)
       } else {
         let x = dx.rounded(), y = dy.rounded()
         markDrag?.current = x == 0 && y == 0 ? drag.original

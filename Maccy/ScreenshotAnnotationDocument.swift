@@ -109,9 +109,14 @@ final class ScreenshotAnnotationDocument {
       if tool == .arrow, let first = points.first, let last = points.last { return [first, last] }
       guard tool.hasBoxHandles || [.text, .number, .pen].contains(tool) else { return [] }
       let box = bounds
+      // A horizontal or vertical pen stroke only has one dimension to resize.
+      if tool == .pen, box.isEmpty { return [box.origin, NSPoint(x: box.maxX, y: box.maxY)] }
+      // Each group runs around the box, with opposite handles two positions apart.
       return [
         NSPoint(x: box.minX, y: box.minY), NSPoint(x: box.maxX, y: box.minY),
-        NSPoint(x: box.maxX, y: box.maxY), NSPoint(x: box.minX, y: box.maxY)
+        NSPoint(x: box.maxX, y: box.maxY), NSPoint(x: box.minX, y: box.maxY),
+        NSPoint(x: box.midX, y: box.minY), NSPoint(x: box.maxX, y: box.midY),
+        NSPoint(x: box.midX, y: box.maxY), NSPoint(x: box.minX, y: box.midY)
       ]
     }
 
@@ -126,29 +131,40 @@ final class ScreenshotAnnotationDocument {
 
     func resized(handle: Int, to point: NSPoint) -> Mark {
       let handles = handlePoints
-      guard handles.indices.contains(handle) else { return self }
+      guard handles.indices.contains(handle), point.x.isFinite, point.y.isFinite else { return self }
       var mark = self
-      let anchorIndex = (handle + 2) % handles.count, anchor = handles[anchorIndex]
       if tool == .arrow {
         mark.points[handle == 0 ? 0 : points.count - 1] = point
-      } else if tool == .text || tool == .number {
-        // Text and markers scale their font uniformly, keeping the opposite corner in place.
-        let box = bounds
-        guard box.width > 0, box.height > 0 else { return self }
-        let scale = max(abs(point.x - anchor.x) / box.width, abs(point.y - anchor.y) / box.height)
-        mark.fontSize = min(max(fontSize * scale, Self.minimumFontSize), Self.maximumFontSize)
-        let resized = mark.bounds
-        let left = anchorIndex == 0 || anchorIndex == 3, bottom = anchorIndex < 2
-        let dx = (left ? anchor.x : anchor.x - resized.width) - resized.minX
-        let dy = (bottom ? anchor.y : anchor.y - resized.height) - resized.minY
-        mark.points = mark.points.map { NSPoint(x: $0.x + dx, y: $0.y + dy) }
-      } else if tool == .pen {
-        let start = handles[handle]
-        let sx = start.x == anchor.x ? 1 : (point.x - anchor.x) / (start.x - anchor.x)
-        let sy = start.y == anchor.y ? 1 : (point.y - anchor.y) / (start.y - anchor.y)
-        mark.points = points.map { NSPoint(x: anchor.x + ($0.x - anchor.x) * sx, y: anchor.y + ($0.y - anchor.y) * sy) }
+        return mark
+      }
+
+      let opposite = handles.count == 2 ? 1 - handle : [2, 3, 0, 1, 6, 7, 4, 5][handle]
+      let start = handles[handle], anchor = handles[opposite]
+      let resizeX = start.x != anchor.x, resizeY = start.y != anchor.y
+      guard (resizeX && point.x != start.x) || (resizeY && point.y != start.y) else { return self }
+
+      if tool.hasBoxHandles {
+        mark.points = [
+          NSPoint(x: resizeX ? anchor.x : handles[0].x, y: resizeY ? anchor.y : handles[0].y),
+          NSPoint(x: resizeX ? point.x : handles[2].x, y: resizeY ? point.y : handles[2].y)
+        ]
+        return mark
+      }
+
+      let sx = resizeX ? (point.x - anchor.x) / (start.x - anchor.x) : 0
+      let sy = resizeY ? (point.y - anchor.y) / (start.y - anchor.y) : 0
+      if tool == .pen {
+        mark.points = points.map { vertex in
+          NSPoint(x: resizeX ? anchor.x + (vertex.x - anchor.x) * sx : vertex.x,
+                  y: resizeY ? anchor.y + (vertex.y - anchor.y) * sy : vertex.y)
+        }
       } else {
-        mark.points = [handles[(handle + 2) % handles.count], point]
+        // Re-measure the glyphs to pin the opposite corner or edge midpoint after scaling.
+        let scale = handle < 4 ? max(abs(sx), abs(sy)) : max(sx, sy)
+        mark.styleSize = fontSize * scale
+        let resizedAnchor = mark.handlePoints[opposite]
+        let dx = anchor.x - resizedAnchor.x, dy = anchor.y - resizedAnchor.y
+        mark.points = points.map { NSPoint(x: $0.x + dx, y: $0.y + dy) }
       }
       return mark
     }
