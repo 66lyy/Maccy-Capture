@@ -760,8 +760,9 @@ struct ScreenshotAnnotationTests {
     for button in window.toolButtons {
       #expect(abs(button.frame.width - window.copyButton.frame.width) <= 1)
       #expect(abs(button.frame.height - window.copyButton.frame.height) <= 1)
-      #expect(button.frame.width >= 26 && button.frame.height >= 26)
+      #expect(button.frame.width >= 32 && button.frame.height >= 30)
     }
+    #expect(!window.pinButton.title.isEmpty && window.pinButton.frame.width > window.copyButton.frame.width)
     #expect(window.undoButton.frame.width > 20 && window.undoButton.frame.height > 15)
     #expect(!window.styleMask.contains(.titled))
     #expect(!window.styleMask.contains(.resizable))
@@ -771,6 +772,7 @@ struct ScreenshotAnnotationTests {
     #expect(window.canvas.frame == NSRect(x: 160, y: 260, width: 720, height: 480))
     #expect(window.canvas.imageRect == window.canvas.bounds)
     #expect(window.annotationToolbar.frame.maxY < window.canvas.frame.minY)
+    #expect(abs(window.annotationToolbar.frame.midX - window.canvas.frame.midX) <= 0.5)
     #expect(content.bounds.contains(window.annotationToolbar.frame))
     #expect(window.annotationToolbar.bounds.contains(
       window.annotationToolbar.convert(window.copyButton.bounds, from: window.copyButton)
@@ -780,6 +782,7 @@ struct ScreenshotAnnotationTests {
     ))
     #expect(!window.undoButton.isEnabled)
     window.chooseTool(.rectangle)
+    #expect(window.toolButtons.filter(\.isChosen).map(\.tag) == [ScreenshotAnnotationDocument.Tool.rectangle.rawValue])
     let start = NSPoint(x: 220, y: 160)
     window.canvas.beginMark(at: start)
     window.canvas.endMark(at: NSPoint(x: 500, y: 320))
@@ -812,10 +815,12 @@ struct ScreenshotAnnotationTests {
     defer { window.close() }
     let canvas = try #require(window.canvas)
     window.swatches[3].performClick(nil)
+    #expect(!window.colorWell.showsSelection)
     window.toolButtons[7].performClick(nil)
     #expect(canvas.tool == .redact)
     #expect(window.swatches[3].isChosen)
     #expect(!window.styleSlider.isEnabled)
+    #expect(window.styleValue.stringValue == "—")
     canvas.beginMark(at: NSPoint(x: 40, y: 40))
     canvas.endMark(at: NSPoint(x: 100, y: 100))
     #expect(canvas.document.marks.last?.color == .systemGreen)
@@ -823,7 +828,7 @@ struct ScreenshotAnnotationTests {
     window.toolButtons[0].performClick(nil)
     window.styleSlider.doubleValue = 15
     window.styleSlider.sendAction(window.styleSlider.action, to: window.styleSlider.target)
-    #expect(canvas.lineWidth == 15)
+    #expect(canvas.lineWidth == 15 && window.styleValue.stringValue == "15 pt")
     window.toolButtons[4].performClick(nil)
     window.styleSlider.doubleValue = 55
     window.styleSlider.sendAction(window.styleSlider.action, to: window.styleSlider.target)
@@ -837,12 +842,13 @@ struct ScreenshotAnnotationTests {
     #expect(canvas.resizeSelectedMark(to: 45, as: .text))
     canvas.endStyleResize()
     #expect(window.styleSlider.doubleValue == 45 && canvas.fontSize == 67)
+    #expect(window.styleValue.stringValue == "45 pt")
     let markCount = canvas.document.marks.count
     canvas.needsDisplay = false
     canvas.beginMark(at: NSPoint(x: 600, y: 400))
     #expect(canvas.selectedMarkIndex == nil)
     #expect(canvas.needsDisplay)
-    #expect(window.styleSlider.doubleValue == 67 && window.styleValue.stringValue == "67")
+    #expect(window.styleSlider.doubleValue == 67 && window.styleValue.stringValue == "67 pt")
     #expect(canvas.textField?.font?.pointSize == 67)
     canvas.commitText()
     #expect(canvas.document.marks.count == markCount)
@@ -852,8 +858,13 @@ struct ScreenshotAnnotationTests {
     window.colorWell.sendAction(window.colorWell.action, to: window.colorWell.target)
     #expect(canvas.color == window.colorWell.color && canvas.color.alphaComponent == 1)
     #expect(window.swatches.allSatisfy { !$0.isChosen })
+    #expect(window.colorWell.showsSelection)
     window.toolButtons[7].performClick(nil)
     #expect(canvas.color == window.colorWell.color)
+    window.chooseTool(.mosaic)
+    #expect(window.styleValue.stringValue == "12 pt")
+    window.chooseTool(.magnifier)
+    #expect(window.styleValue.stringValue == "2×")
   }
 
   @Test("Numbered markers count up, keep their numbers after removal and render as filled circles")
@@ -1298,7 +1309,9 @@ struct ScreenshotAnnotationTests {
   @Test("Toolbar items keep their saved order within each row and skip switched-off items")
   func toolbarItemOrder() throws {
     typealias Item = ScreenshotToolbarItem
-    #expect(Item.items(in: .output, order: [], disabled: []) == [.longScreenshot, .recognizeText, .pin, .save, .copy, .cancel])
+    #expect(Item.items(in: .output, order: [], disabled: []) == [.longScreenshot, .recognizeText, .save, .copy, .pin, .cancel])
+    let saved = ["pin", "copy", "longScreenshot", "recognizeText", "save", "cancel"]
+    #expect(Item.items(in: .output, order: saved, disabled: []).map(\.rawValue) == saved)
     #expect(Array(Item.items(in: .output, order: ["copy", "undo", "bogus"], disabled: ["save"]).prefix(2)) == [.copy, .longScreenshot])
     #expect(!Item.items(in: .output, order: [], disabled: ["save"]).contains(.save))
     #expect(Item.items(in: .history, order: [], disabled: ["undo", "redo"]).isEmpty)
@@ -1389,7 +1402,7 @@ struct ScreenshotAnnotationTests {
   func toolbarReorderDistances() throws {
     let pitch = AnnotationToolSettings.rowHeight
     let moved = try #require(AnnotationToolSettings.reorderedItems(.save, translation: -2 * pitch, order: []))
-    #expect(ScreenshotToolbarItem.items(in: .output, order: moved, disabled: []) == [.longScreenshot, .save, .recognizeText, .pin, .copy, .cancel])
+    #expect(ScreenshotToolbarItem.items(in: .output, order: moved, disabled: []) == [.save, .longScreenshot, .recognizeText, .copy, .pin, .cancel])
     let style = try #require(AnnotationToolSettings.reorderedItems(.size, translation: -2 * pitch, order: []))
     #expect(ScreenshotToolbarItem.items(in: .style, order: style, disabled: []).first == .size)
     #expect(AnnotationToolSettings.reorderedItems(.size, translation: .nan, order: []) == nil)
@@ -1668,6 +1681,10 @@ struct ScreenshotAnnotationTests {
       let toolbar = ScreenshotAnnotationWindow.toolbarFrame(beside: rectangle, bounds: display, size: size)
       #expect(display.contains(toolbar))
       #expect(toolbar.width > 0 && toolbar.height > 0)
+      let available = display.insetBy(dx: 8, dy: 8)
+      if rectangle.midX - size.width / 2 >= available.minX && rectangle.midX + size.width / 2 <= available.maxX {
+        #expect(toolbar.midX == rectangle.midX)
+      }
     }
   }
 
@@ -1697,19 +1714,32 @@ struct ScreenshotAnnotationTests {
     #expect(display.contains(window.annotationToolbar.frame))
   }
 
-  @Test("Toolbar grouping keeps all controls inside the panel", arguments: [420.0, 450.0, 800.0])
-  func inlineToolbarLayout(displayWidth: CGFloat) throws {
+  @Test("Toolbar grouping keeps capture and pin controls inside the panel",
+        arguments: [320.0, 420.0, 450.0, 640.0, 800.0], [false, true])
+  func inlineToolbarLayout(displayWidth: CGFloat, editingPin: Bool) throws {
     let display = NSRect(x: 0, y: 0, width: displayWidth, height: 800)
-    let window = try #require(ScreenshotAnnotationWindow(image: fixture(), visibleFrame: display))
+    let window = try #require(ScreenshotAnnotationWindow(image: fixture(), visibleFrame: display, editingPin: editingPin))
     defer { window.close() }
     window.contentView?.layoutSubtreeIfNeeded()
-    let actions: [NSView] = [window.copyButton, window.pinButton, window.undoButton, window.redoButton,
-                             window.recognitionButton, window.colorWell, window.styleSlider]
+    var actions: [NSView] = [window.copyButton, window.pinButton, window.undoButton, window.redoButton,
+                             window.recognitionButton, window.colorWell, window.styleSlider, window.styleValue]
+    if editingPin { actions.append(try #require(window.cropButton)) }
     let controls: [NSView] = window.toolButtons + window.swatches
     for control in controls + actions {
       #expect(window.annotationToolbar.bounds.contains(window.annotationToolbar.convert(control.bounds, from: control)))
       #expect(control.frame.width > 20)
     }
+    #expect(window.pinButton.image != nil && !window.pinButton.title.isEmpty)
+    let lastColor = try #require(window.swatches.last)
+    let swatch = window.annotationToolbar.convert(lastColor.bounds, from: lastColor)
+    let custom = window.annotationToolbar.convert(window.colorWell.bounds, from: window.colorWell)
+    #expect(abs(custom.midX - swatch.midX - swatch.width) <= 1)
+    if displayWidth == 800 {
+      let label = window.annotationToolbar.convert(window.styleLabel.bounds, from: window.styleLabel)
+      #expect(abs(custom.midY - label.midY) <= 1)
+      #expect(label.minX - custom.maxX >= 12)
+    }
+    #expect(window.annotationToolbar.bounds.contains(window.annotationToolbar.convert(window.styleLabel.bounds, from: window.styleLabel)))
     #expect(window.annotationToolbar.frame.height == window.toolbarSize.height)
   }
 
@@ -1737,26 +1767,29 @@ struct ScreenshotAnnotationTests {
     #expect(toolbar.hitTest(contents.convert(dragArea, from: toolbar)) === toolbar)
   }
 
-  @Test("Glass symbols retain opaque foregrounds when appearance and selection change", arguments: [false, true])
-  func glassSymbolForeground(chosen: Bool) throws {
-    guard #available(macOS 26.0, *) else { return }
-    let button = ScreenshotToolbarButton(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
-    button.image = NSImage(systemSymbolName: "rectangle.fill", accessibilityDescription: nil)?
-      .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-    button.usesGlass = true
-    for dark in [false, true, false] {
-      button.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-      button.isChosen = chosen
+  @Test("Toolbar symbols keep opaque foregrounds and highlight the active tool in both appearances")
+  func glassSymbolForeground() throws {
+    let window = try editor()
+    defer { window.close() }
+    let button = try #require(window.toolButtons.first { $0.tag == ScreenshotAnnotationDocument.Tool.redact.rawValue })
+    func foreground() throws -> NSColor {
       let image = try #require(button.image)
       #expect(!image.isTemplate)
       let cgImage = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
       let bitmap = NSBitmapImageRep(cgImage: cgImage)
-      let foreground = try color(bitmap, x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)
-      #expect(foreground.alphaComponent > 0.99)
-      #expect(abs(foreground.redComponent - (dark ? 1 : 0)) < 0.01)
-      #expect(abs(foreground.greenComponent - (dark ? 1 : 0)) < 0.01)
-      #expect(abs(foreground.blueComponent - (dark ? 1 : 0)) < 0.01)
-      #expect(button.bezelStyle == .glass)
+      return try color(bitmap, x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)
+    }
+    for dark in [false, true, false] {
+      button.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      window.chooseTool(.arrow)
+      let normal = try foreground()
+      #expect(normal.alphaComponent > 0.99)
+      #expect(abs(normal.redComponent - (dark ? 1 : 0)) < 0.01)
+      #expect(abs(normal.greenComponent - (dark ? 1 : 0)) < 0.01)
+      #expect(abs(normal.blueComponent - (dark ? 1 : 0)) < 0.01)
+      window.chooseTool(.redact)
+      let selected = try foreground()
+      #expect(selected.alphaComponent > 0.99 && selected != normal)
     }
     button.image = nil
     button.isChosen.toggle()

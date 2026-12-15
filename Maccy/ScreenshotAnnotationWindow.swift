@@ -22,9 +22,9 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
   var copyButton: NSButton!
   var pinButton: NSButton!
   var cropButton: ScreenshotToolbarButton?
-  let annotationToolbar = ScreenshotAnnotationToolbar()
+  let annotationToolbar = ScreenshotAnnotationToolbar(frame: .zero, cornerRadius: 21)
   let styleSlider = NSSlider()
-  let colorWell = NSColorWell()
+  let colorWell = AnnotationColorWell()
   var selectedTool: ScreenshotAnnotationDocument.Tool?
   var lineWidth: CGFloat = 3
   var fontSize: CGFloat = 24
@@ -125,9 +125,7 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
   private func prepareToolbar() {
     guard !isToolbarPrepared else { return }
     isToolbarPrepared = true
-    configureToolbar(
-      originalWasCopied: originalWasCopied, compact: toolbarBounds.width < 626, narrow: toolbarBounds.width < 440
-    )
+    configureToolbar(originalWasCopied: originalWasCopied)
     annotationToolbar.movementBounds = toolbarBounds
     annotationToolbar.onMove = { [weak self] in self?.positionRecognitionResults() }
     refreshHistoryButtons()
@@ -453,7 +451,7 @@ class ScreenshotAnnotationWindow: NSPanel, NSWindowDelegate {
   @objc func applyImage() { complete(.apply) }
 
   func text(_ key: String) -> String {
-    NSLocalizedString(key, tableName: "GeneralSettings", comment: "")
+    PinnedScreenshotWindow.localized(key)
   }
 }
 

@@ -120,7 +120,7 @@ final class ScreenshotRecognitionResults: GlassSurfaceView {
     heading.font = .systemFont(ofSize: 13, weight: .semibold)
     let close = ScreenshotToolbarButton(frame: .zero)
     close.isBordered = false
-    close.usesGlass = close.applyGlassBezel()
+    close.applyGlassBezel()
     close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: closeTitle)
     close.toolTip = closeTitle
     close.setAccessibilityLabel(closeTitle)

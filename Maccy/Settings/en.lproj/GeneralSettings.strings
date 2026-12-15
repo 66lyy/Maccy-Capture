@@ -130,6 +130,7 @@
 "AnnotationSave" = "Save PNG…";
 "AnnotationCopy" = "Copy and Finish";
 "AnnotationApply" = "Apply to Pinned Image";
+"AnnotationApplyShort" = "Apply";
 "AnnotationCropPin" = "Crop Pinned Image";
 "AnnotationPinCropHelp" = "Drag over the area to keep. Press Esc to reset the crop.";
 "AnnotationOutputFailed" = "Could not open or export the image. Your current editor remains available if it is already open; try again or save a PNG.";

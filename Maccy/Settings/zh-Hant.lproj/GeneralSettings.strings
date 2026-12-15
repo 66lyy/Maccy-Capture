@@ -94,6 +94,7 @@
 "AnnotationSave" = "儲存 PNG…";
 "AnnotationCopy" = "複製並完成";
 "AnnotationApply" = "套用至目前貼圖";
+"AnnotationApplyShort" = "套用";
 "AnnotationCropPin" = "裁切貼圖";
 "AnnotationPinCropHelp" = "拖曳選出要保留的區域，按 Esc 重設裁切。";
 "AnnotationOutputFailed" = "無法開啟或匯出圖片。若編輯器已開啟，目前編輯仍會保留，請重試或另存為 PNG。";
