@@ -28,6 +28,10 @@ nonisolated struct ScrollingScreenshotStitcher {
   private(set) var maximumMatchableShift: Int
   private var footerHeight = 0
   private var replacementTailHeight = 0
+  // A direction change can move the reference away from the saved edges.
+  // Keep the refresh depths with the canvas until that edge grows again.
+  private var refreshHead = 0
+  private var refreshTail = 0
   private var outputColumns: Range<Int>?
   private(set) var capReached = false
   private(set) var height = 0
@@ -308,6 +312,73 @@ nonisolated struct ScrollingScreenshotStitcher {
     return right < bins ? [0..<right] : []
   }
 
+  // Compare at most 32 blocks per row. The first difference is already known.
+  private func changedBlockCount(in next: RowSignatures, row: Int, shift: Int,
+                                 first: Int, columns: Range<Int>) -> Int {
+    let blockWidth = (columns.count + 31) / 32
+    var count = 0
+    for start in stride(from: first, to: columns.upperBound, by: blockWidth) {
+      let block = start..<min(start + blockWidth, columns.upperBound)
+      if !rowsMatch(row + shift, row, in: next, columns: block) {
+        count += 1
+        if count > 5 { break }
+      }
+    }
+    return count
+  }
+
+  // Local animation may obscure whole row hashes. Only accept a displacement
+  // confirmed independently by distinct, widely separated, intact body rows.
+  // Return a clean band between changes, in the lower viewport's coordinates.
+  private func stableSeam(in next: RowSignatures, header: Int, shift: Int, differences: ArraySlice<Int>,
+                          columns: Range<Int>, information: RowInformation, previousCut: Int? = nil) -> Range<Int>? {
+    guard !recoveryProbe, columns.count >= 32, differences.count >= 32 else { return nil }
+    let maxRun = min(frameHeight / 8 + shift, frameHeight / 5)
+    var changedBlocks = 0
+    var changedRows = 0
+    var run = 0
+    var distinct: Set<UInt64> = []
+    var firstMatch = differences.endIndex
+    var lastMatch = differences.startIndex
+    var cleanStart = differences.startIndex
+    var bands: [Range<Int>] = []
+    for index in differences.indices {
+      let row = header + index
+      let left = differences[index]
+      if left >= columns.upperBound {
+        run = 0
+        if information.informative[row] {
+          distinct.insert(information.hashes[row])
+          firstMatch = min(firstMatch, index)
+          lastMatch = index
+        }
+        continue
+      }
+      changedRows += 1
+      run += 1
+      guard run <= maxRun, changedRows * 3 <= differences.count, left > 0,
+            rowsMatch(row + shift, row, in: next, columns: (columns.upperBound - 1)..<columns.upperBound)
+      else { return nil }
+      let blocks = changedBlockCount(in: next, row: row, shift: shift, first: left, columns: columns)
+      guard blocks <= 5 else { return nil }
+      changedBlocks += blocks
+      guard changedBlocks <= differences.count else { return nil }
+      if index - cleanStart >= 8 {
+        bands.append((header + cleanStart)..<(header + index))
+      }
+      cleanStart = index + 1
+    }
+    guard changedRows > 0, distinct.count >= 16, lastMatch - firstMatch >= differences.count / 3 else { return nil }
+    if differences.endIndex - cleanStart >= 8 {
+      bands.append((header + cleanStart)..<(header + differences.endIndex))
+    }
+    // Repeated templates can match everywhere except for regularly spaced labels.
+    guard let seam = bands.first(where: { $0.count >= differences.count / 4 }) else { return nil }
+    // Stay on the same side of a moving overlay across consecutive joins.
+    if let previousCut, let prior = bands.first(where: { $0.contains(previousCut) }) { return prior }
+    return seam
+  }
+
   private func rowInformation(in next: RowSignatures, columns: Range<Int>) -> RowInformation {
     let bins = binCount
     if columns == 0..<bins { return RowInformation(hashes: next.hashes[0], informative: next.informative) }
@@ -338,26 +409,38 @@ nonisolated struct ScrollingScreenshotStitcher {
     return result
   }
 
-  private func stationaryColumns(in next: RowSignatures) -> Range<Int>? {
-    let differences = rowDifferences(in: next, rows: 0..<frameHeight, shift: 0)
+  private mutating func matchStationary(_ next: RowSignatures, differences: [Int], allowLocal: Bool) -> Bool {
     for columns in [0..<binCount] + matchingColumns(differences) {
-      // An animated fixed toolbar must not keep resetting scroll settlement.
-      // Require exact zero-displacement matches in every remaining body row;
-      // only a bounded leading header and the existing scrollbar mask may vary.
-      let bodyStart = differences.lastIndex(where: { $0 < columns.upperBound }).map { $0 + 1 } ?? 0
-      guard bodyStart <= frameHeight / 8 else { continue }
-      let information = rowInformation(in: next, columns: columns)
-      let rows = (bodyStart..<frameHeight).filter { information.informative[$0] }
-      guard rows.count >= min(8, frameHeight),
-            Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { continue }
-      return columns
+      if !allowLocal {
+        let bodyStart = differences.lastIndex(where: { $0 < columns.upperBound }).map { $0 + 1 } ?? 0
+        guard bodyStart <= frameHeight / 8 else { continue }
+        let information = rowInformation(in: next, columns: columns)
+        let rows = (bodyStart..<frameHeight).filter { information.informative[$0] }
+        guard rows.count >= min(8, frameHeight),
+              Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { continue }
+        signatures = next
+      } else {
+        // Keep the reference aligned with the pixels already on the canvas.
+        // A transient frame must never become a recovery anchor.
+        guard stableSeam(in: next, header: 0, shift: 0, differences: differences[(frameHeight / 8)...],
+                         columns: columns, information: rowInformation(in: next, columns: columns)) != nil else { continue }
+      }
+      outputColumns = 0..<min(outputColumns?.upperBound ?? binCount, columns.upperBound)
+      return true
     }
-    return nil
+    return false
+  }
+
+  private struct MatchScore {
+    let value: Double
+    let header: Int
+    let trimmed: Int
+    var localized = false
   }
 
   private func score(shift: Int, in next: RowSignatures, header: Int, trimmed: Int,
-                     differences: [Int], columns: Range<Int>,
-                     information: (old: RowInformation, new: RowInformation)) -> (value: Double, header: Int, trimmed: Int)? {
+                     differences: [Int], columns: Range<Int>, previousCut: Int?,
+                     information: (old: RowInformation, new: RowInformation)) -> MatchScore? {
     let end = frameHeight - trimmed - shift
     guard end > header else { return nil }
     let matches = differences.map { $0 >= columns.upperBound }
@@ -380,7 +463,16 @@ nonisolated struct ScrollingScreenshotStitcher {
         trailingMissed += 1
       }
     }
-    let trailing = missed > 0 && trailingMissed == missed && missed <= frameHeight / 4 ? missed : 0
+    if missed > 0, end - candidateHeader >= (frameHeight - candidateHeader - trimmed) / 3,
+       let seam = stableSeam(in: next, header: header, shift: shift,
+         differences: differences[(candidateHeader - header)...], columns: columns,
+         information: information.new, previousCut: previousCut) {
+      // Keep the cut inside the clean band. Very thin edges can be invisible
+      // to the averaged luminance samples used for alignment.
+      return MatchScore(value: 1, header: seam.lowerBound + 4,
+                        trimmed: frameHeight - shift - seam.upperBound + 4, localized: true)
+    }
+    let trailing = trailingMissed == missed && missed <= frameHeight / 4 ? missed : 0
     let candidateTrimmed = trimmed + trailing
     let compared = end - trailing - candidateHeader
     let band = frameHeight - candidateHeader - candidateTrimmed
@@ -422,7 +514,8 @@ nonisolated struct ScrollingScreenshotStitcher {
           informativeMatched >= min(leading + trailing > 0 ? 8 : 4, compared),
           unmaskedMatches >= min(4, compared),
           distinctMatches.count >= min(4, compared) else { return nil }
-    return (Double(informativeMatched) / Double(informativeCompared), candidateHeader, candidateTrimmed)
+    return MatchScore(value: Double(informativeMatched) / Double(informativeCompared),
+                      header: candidateHeader, trimmed: candidateTrimmed)
   }
 
   private func candidateShifts(in next: RowSignatures, header: Int, end: Int, maximumShift: Int,
@@ -562,16 +655,12 @@ nonisolated struct ScrollingScreenshotStitcher {
       appendResult = .appended
       return true
     }
-    if let columns = stationaryColumns(in: keys) {
-      let previousColumns = outputColumns ?? 0..<binCount
-      outputColumns = 0..<min(previousColumns.upperBound, columns.upperBound)
-      signatures = keys
+    let differences = rowDifferences(in: keys, rows: 0..<frameHeight, shift: 0)
+    if matchStationary(keys, differences: differences, allowLocal: false) {
       appendResult = recoveryProbe ? .reanchored : .unchanged
       return false
     }
-    var header = 0
-    while header < frameHeight && rowsMatch(header, header, in: keys) { header += 1 }
-    guard header < frameHeight else {
+    guard let header = differences.firstIndex(where: { $0 < binCount }) else {
       appendResult = .unchanged
       let informativeRows = keys.informative.indices.filter { keys.informative[$0] }
       if recoveryProbe, informativeRows.count >= min(8, frameHeight),
@@ -580,43 +669,39 @@ nonisolated struct ScrollingScreenshotStitcher {
       }
       return false
     }
-    var footer = 0
-    while footer < frameHeight - header
-            && rowsMatch(frameHeight - footer - 1, frameHeight - footer - 1, in: keys) {
-      footer += 1
-    }
-    if footer > 0, footer < frameHeight {
-      var boundary = frameHeight - footer
-      while boundary < frameHeight,
-            rowsMatch(boundary, boundary - 1, in: signatures, previous: signatures)
-              || rowsMatch(boundary, boundary - 1, in: keys, previous: keys) {
-        boundary += 1
+    let previousLimit = maximumMatchableShift
+    var footer = stationaryFooter(in: keys, differences: differences, allowLocal: false)
+    var overlap = findOverlap(in: keys, header: header, footer: footer)
+    if overlap == nil, !recoveryProbe {
+      // Only bridge a small interruption inside a fixed footer after testing
+      // for moving content at the full scroll range.
+      let interrupted = stationaryFooter(in: keys, differences: differences, allowLocal: true)
+      if interrupted > footer {
+        footer = interrupted
+        overlap = findOverlap(in: keys, header: header, footer: footer)
       }
-      footer = frameHeight - boundary
     }
-    let trimmed = max(footerHeight, footer, replacementTailHeight)
-    let band = frameHeight - header - trimmed
-    let minimumOverlap = max(4, band / 3)
-    maximumMatchableShift = max(0, band - minimumOverlap)
-    guard band > minimumOverlap else { return false }
-    if let match = overlap(in: keys, header: header, footer: footer, trimmed: trimmed) {
-      return appendBottom(rgba, keys: keys, match: match, footer: footer)
-    }
-    var reverse = self
-    reverse.signatures = keys
-    guard let match = reverse.overlap(in: signatures, header: header, footer: footer, trimmed: trimmed) else {
+    guard let (match, up) = overlap else {
+      // Never replace a trusted reference with a transient animation frame.
+      if !recoveryProbe, matchStationary(keys, differences: differences, allowLocal: true) {
+        maximumMatchableShift = previousLimit
+        appendResult = .unchanged
+      }
       return false
     }
+    if !up { return appendBottom(rgba, keys: keys, match: match, footer: footer) }
     let nextBottom = referenceHeight - match.shift
     let missing = max(0, frameHeight - nextBottom)
     if recoveryProbe && (missing > 0 || nextBottom > height) { return false }
     let count = min(missing, maximumHeight - height)
     if count > 0 {
       let stride = width * 4
-      let start = match.header + missing - count
-      var prefix = Array(rgba.prefix(match.header * stride))
+      let header = max(match.header, min(refreshHead, frameHeight - match.shift - match.trimmed))
+      refreshHead = match.localized ? match.header + missing : 0
+      let start = header + missing - count
+      var prefix = Array(rgba.prefix(header * stride))
       prefix.append(contentsOf: rgba[(start * stride)..<((start + count) * stride)])
-      var replace = match.header * stride
+      var replace = header * stride
       while replace > 0 {
         let size = chunks[0].count
         if size > replace { chunks[0].removeFirst(replace); break }
@@ -638,20 +723,66 @@ nonisolated struct ScrollingScreenshotStitcher {
     return count > 0
   }
 
+  private func stationaryFooter(in keys: RowSignatures, differences: [Int], allowLocal: Bool) -> Int {
+    var footer = 0
+    var interrupted = 0
+    for row in differences.indices.reversed() {
+      if differences[row] == binCount {
+        footer = frameHeight - row
+      } else {
+        guard allowLocal, binCount >= 32, frameHeight - row <= frameHeight / 3, interrupted < frameHeight / 8,
+              changedBlockCount(in: keys, row: row, shift: 0, first: differences[row], columns: 0..<binCount) <= 1
+        else { break }
+        interrupted += 1
+      }
+    }
+    if footer > 0, footer < frameHeight {
+      var boundary = frameHeight - footer
+      while boundary < frameHeight,
+            rowsMatch(boundary, boundary - 1, in: signatures, previous: signatures)
+              || rowsMatch(boundary, boundary - 1, in: keys, previous: keys) {
+        boundary += 1
+      }
+      footer = frameHeight - boundary
+    }
+    return footer
+  }
+
+  // A repeating layout can align with a local difference in the wrong direction.
+  // Prefer an intact overlap in either direction and reject ambiguous local matches.
+  private mutating func findOverlap(in keys: RowSignatures, header: Int, footer: Int) -> (match: Overlap, up: Bool)? {
+    let trimmed = max(footerHeight, footer, replacementTailHeight)
+    let band = frameHeight - header - trimmed
+    let minimumOverlap = max(4, band / 3)
+    maximumMatchableShift = max(0, band - minimumOverlap)
+    guard band > minimumOverlap else { return nil }
+    let down = overlap(in: keys, header: header, footer: footer, trimmed: trimmed, up: false)
+    if let down, !down.localized { return (down, false) }
+    var reverse = self
+    reverse.signatures = keys
+    if let up = reverse.overlap(in: signatures, header: header, footer: footer, trimmed: trimmed, up: true) {
+      guard down == nil || !up.localized else { return nil }
+      return (up, true)
+    }
+    return down.map { ($0, false) }
+  }
+
   private struct Overlap {
     let shift: Int
     let header: Int
     let trimmed: Int
     let columns: Range<Int>
     let corner: Int
+    let localized: Bool
   }
 
-  private func overlap(in keys: RowSignatures, header: Int, footer: Int, trimmed: Int) -> Overlap? {
+  private func overlap(in keys: RowSignatures, header: Int, footer: Int, trimmed: Int, up: Bool) -> Overlap? {
     var bestShift = 0
     var bestHeader = header
     var bestTrimmed = trimmed
     var bestColumns = 0..<binCount
     var bestCorner = 0
+    var localized = false
     var bestScore = 0.0
     var runnerUp = 0.0
     let fullInformation = (old: rowInformation(in: signatures, columns: 0..<binCount),
@@ -663,9 +794,11 @@ nonisolated struct ScrollingScreenshotStitcher {
       let candidateTrimmed = max(trimmed, corner)
       guard frameHeight - candidateTrimmed - shift > header else { continue }
       let differences = rowDifferences(in: keys, rows: header..<(frameHeight - candidateTrimmed - shift), shift: shift)
+      let depth = up ? refreshHead : refreshTail
+      let previousCut = depth == 0 ? nil : (up ? depth : frameHeight - shift - depth)
       var candidate = score(shift: shift, in: keys, header: header,
                             trimmed: candidateTrimmed, differences: differences,
-                            columns: 0..<binCount, information: fullInformation)
+                            columns: 0..<binCount, previousCut: previousCut, information: fullInformation)
       var candidateColumns = 0..<binCount
       if candidate?.value != 1 || candidate?.header != header || candidate?.trimmed != candidateTrimmed {
         for columns in matchingColumns(differences) {
@@ -678,7 +811,7 @@ nonisolated struct ScrollingScreenshotStitcher {
           }
           if let masked = score(shift: shift, in: keys, header: header,
                                 trimmed: candidateTrimmed, differences: differences,
-                                columns: columns, information: information),
+                                columns: columns, previousCut: previousCut, information: information),
              masked.value > (candidate?.value ?? 0)
               || (masked.value == candidate?.value && (masked.header < (candidate?.header ?? header)
                 || (masked.header == candidate?.header && masked.trimmed < (candidate?.trimmed ?? trimmed)))) {
@@ -696,6 +829,7 @@ nonisolated struct ScrollingScreenshotStitcher {
         bestTrimmed = candidate.trimmed
         bestColumns = candidateColumns
         bestCorner = corner
+        localized = candidate.localized
       } else { runnerUp = max(runnerUp, candidate.value) }
     }
     guard bestScore >= 0.95, bestScore - runnerUp >= 0.05 else { return nil }
@@ -703,12 +837,14 @@ nonisolated struct ScrollingScreenshotStitcher {
     let columns = max(previousColumns.lowerBound, bestColumns.lowerBound)..<min(
       previousColumns.upperBound, bestColumns.upperBound)
     guard columns.lowerBound == 0, binCount - columns.count <= scrollbarBinCap else { return nil }
-    return Overlap(shift: bestShift, header: bestHeader, trimmed: bestTrimmed, columns: columns, corner: bestCorner)
+    return Overlap(shift: bestShift, header: bestHeader, trimmed: bestTrimmed, columns: columns,
+                   corner: bestCorner, localized: localized)
   }
 
   private mutating func appendBottom(_ rgba: [UInt8], keys: RowSignatures, match: Overlap, footer: Int) -> Bool {
     var footer = footer
-    let trimmed = max(match.trimmed, footer)
+    let available = frameHeight - match.header - match.shift
+    let trimmed = max(match.trimmed, footer, min(refreshTail, available))
     var start = max(match.header, frameHeight - trimmed - match.shift)
     if footer > 0, height - trimmed + frameHeight - start > maximumHeight {
       let movesWithBody = ((frameHeight - footer)..<frameHeight).allSatisfy {
@@ -745,6 +881,7 @@ nonisolated struct ScrollingScreenshotStitcher {
     chunks.append(Array(rgba[(start * stride)..<((start + count) * stride)]))
     outputColumns = match.columns
     replacementTailHeight = nextTail
+    refreshTail = match.localized ? match.trimmed + nextReferenceHeight - height : 0
     if footer > 0 { chunks.append(Array(rgba[((frameHeight - footer) * stride)..<rgba.count])) }
     height = height - trimmed + count + footer
     referenceHeight = height

@@ -752,7 +752,8 @@ final class ScreenshotSelectionController {
                 settleUntil = nil
               }
             }
-            panel.updateHint(capped: update.capReached, warning: update.warning, isTracking: update.isTracking)
+            panel.updateHint(capped: update.capReached, warning: update.warning, isTracking: update.isTracking,
+                             appendResult: update.appendResult)
             if let output = pendingOutput {
               let elapsed = output.started.duration(to: .now)
               let limit = update.isTracking ? ScrollingOutput.timeout : ScrollingScreenshotStitcher.recoveryTimeout

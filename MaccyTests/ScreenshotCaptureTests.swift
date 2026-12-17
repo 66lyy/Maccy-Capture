@@ -219,6 +219,156 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.imageWidth < width && stitcher.pixels == first)
   }
 
+  @Test("Auto-scroll keeps continuous text when a floating chat button and input caret animate",
+        arguments: [false, true], [0, 80])
+  func scrollingChatButton(up: Bool, footer: Int) throws {
+    let width = 640, height = 480, stride = width * 4
+    let page = scrollingTextContent(width: width, height: 1600)
+    func frame(_ offset: Int, button: Bool, caret: Bool = false) -> [UInt8] {
+      let end = (offset + height - footer) * stride
+      var bytes = Array(page[(offset * stride)..<end])
+      bytes += Array(repeating: UInt8(220), count: footer * stride)
+      if caret && footer > 0 {
+        for row in 430..<450 {
+          let index = row * stride + 55 * 4
+          for channel in 0..<3 { bytes[index + channel] = 20 }
+        }
+      }
+      if button {
+        for y in -16...16 {
+          for x in -16...16 where x * x + y * y <= 256 {
+            let index = (height - footer - 38 + y) * stride + (width / 2 + x) * 4
+            for channel in 0..<3 { bytes[index + channel] = 88 }
+          }
+        }
+      }
+      return bytes
+    }
+
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 2000)
+    let start = up ? 192 : 0
+    for step in 0...8 {
+      let offset = up ? start - 24 * step : 24 * step
+      let current = frame(offset, button: (3...6).contains(step), caret: !step.isMultiple(of: 2))
+      let changed = stitcher.append(rgba: current, awaitingScrollSettlement: true)
+      try #require(changed && stitcher.isTracking, "step \(step)")
+      let bottom = up ? frame(start, button: false) : current
+      let expected = Array(page[(min(start, offset) * stride)..<(max(start, offset) * stride)]) + bottom
+      #expect(stitcher.height == height + 24 * step)
+      #expect({ stitcher.pixels == expected }(), "step \(step)")
+      if step == 2 || step == 6 {
+        // The control can fade between wheel events, without the text moving.
+        let faded = frame(offset, button: step == 2)
+        stitcher.append(rgba: faded, awaitingScrollSettlement: true)
+        try #require(stitcher.isTracking && stitcher.appendResult == .unchanged)
+        #expect({ stitcher.pixels == expected }())
+      }
+    }
+    let saved = stitcher.pixels
+    stitcher.append(rgba: frame(1000, button: true), awaitingScrollSettlement: true)
+    #expect(!stitcher.isTracking && stitcher.appendResult == .unmatched)
+    #expect({ stitcher.pixels == saved }())
+
+    var reversed = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 2000)
+    for distance in [0, 48, 24, 72] {
+      reversed.append(rgba: frame(up ? 72 - distance : distance, button: distance == 48))
+      try #require(reversed.isTracking)
+    }
+    let expected = Array(page.prefix(72 * stride)) + frame(72, button: false)
+    #expect({ reversed.pixels == expected }())
+  }
+
+  @Test("Local changes in different parts of the overlap leave no duplicate or missing rows",
+        arguments: [false, true])
+  func scrollingMultipleLocalChanges(up: Bool) throws {
+    let width = 640, height = 480, stride = width * 4
+    let offsets = [0, 24, 40, 62, 86, 110, 129, 153, 177, 196, 220]
+    let page = scrollingTextContent(width: width, height: height + 220)
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 1000)
+    for (step, distance) in offsets.enumerated() {
+      let offset = up ? 220 - distance : distance
+      var frame = Array(page[(offset * stride)..<((offset + height) * stride)])
+      if (2...7).contains(step) {
+        for (x, y) in [(50, 40), (340 + step, 240), (580, 420)] {
+          for row in y..<(y + 14) {
+            for column in x..<(x + 16) {
+              let index = row * stride + column * 4
+              frame[index] = UInt8(20 + step)
+            }
+          }
+        }
+      }
+      let changed = stitcher.append(rgba: frame)
+      try #require(changed && stitcher.isTracking, "step \(step)")
+      #expect(stitcher.height == height + distance)
+      #expect(stitcher.imageWidth == width)
+    }
+    #expect({ stitcher.pixels == page }())
+  }
+
+  @Test("A blinking input caret stays stationary but a small change cannot bridge a real gap")
+  func scrollingChatCaretAndGap() {
+    let width = 640, height = 480, stride = width * 4
+    let page = scrollingTextContent(width: width, height: 1600)
+    let first = Array(page.prefix(height * stride))
+    var caret = first
+    for row in 422..<442 {
+      let index = row * stride + 55 * 4
+      for channel in 0..<3 { caret[index + channel] = 100 }
+    }
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 2000)
+    stitcher.append(rgba: first)
+    let limit = stitcher.maximumMatchableShift
+    stitcher.append(rgba: caret, awaitingScrollSettlement: true)
+    #expect(stitcher.isTracking && stitcher.appendResult == .unchanged)
+    #expect(stitcher.maximumMatchableShift == limit)
+    stitcher.append(rgba: Array(page.suffix(first.count)), awaitingScrollSettlement: true)
+    stitcher.markGap()
+    stitcher.append(rgba: caret, awaitingScrollSettlement: true)
+    #expect(stitcher.isLost && !stitcher.isTracking)
+    #expect({ stitcher.pixels == first }())
+    stitcher.append(rgba: first, awaitingScrollSettlement: true)
+    #expect(stitcher.isTracking && stitcher.appendResult == .reanchored)
+  }
+
+  @Test("Repeating layouts prefer intact text in either direction and reject jumps between templates")
+  func scrollingLocalChangesInRepeatedContent() {
+    let width = 640, height = 480, stride = width * 4
+    let page = scrollingTextContent(width: width, height: height)
+    func frame(_ offset: Int, period: Int, labelSpacing: Int) -> [UInt8] {
+      var bytes = page
+      for row in 0..<height {
+        let y = (row + offset) % period
+        bytes.replaceSubrange((row * stride)..<((row + 1) * stride), with: page[(y * stride)..<((y + 1) * stride)])
+        if y % labelSpacing < 20 {
+          let value = UInt8((row + offset) / period * 30 + 30)
+          for column in 520..<550 {
+            let index = row * stride + column * 4
+            for channel in 0..<3 { bytes[index + channel] = value }
+          }
+        }
+      }
+      return bytes
+    }
+    for (period, start, end) in [(320, 380, 224), (120, 40, 160)] {
+      var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 2000)
+      let first = frame(start, period: period, labelSpacing: height)
+      let last = frame(end, period: period, labelSpacing: height)
+      stitcher.append(rgba: first)
+      stitcher.append(rgba: last)
+      let shift = abs(end - start)
+      let expected = start > end ? Array(last.prefix(shift * stride)) + first : first + last.suffix(shift * stride)
+      #expect(stitcher.matchedShift == shift && stitcher.height == height + shift)
+      #expect({ stitcher.pixels == expected }())
+    }
+    var jump = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 2000)
+    let first = frame(0, period: height, labelSpacing: 76)
+    jump.append(rgba: first)
+    jump.append(rgba: frame(height + 24, period: height, labelSpacing: 76), awaitingScrollSettlement: true)
+    #expect(!jump.isTracking && jump.appendResult == .unmatched)
+    #expect({ jump.pixels == first }())
+  }
+
   @Test("Stationary matching cannot ignore changes in the body or a wide right-hand panel")
   func scrollingStationaryBodyChange() {
     let width = 800, frameHeight = 600

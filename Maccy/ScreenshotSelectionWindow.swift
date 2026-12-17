@@ -181,6 +181,7 @@ final class ScrollingScreenshotPanel: NSPanel {
   private(set) var isAutoScrolling = false
   private var autoScrollPointerOrigin = NSPoint.zero
   private var autoHint: String?
+  private var gapWarningDeadline: ContinuousClock.Instant?
   private var trackingWarning: ScrollingScreenshotHintState.Warning = .normal
   private var captureCapped = false
   private(set) var isFinishing = false
@@ -488,6 +489,7 @@ final class ScrollingScreenshotPanel: NSPanel {
     if active { autoScrollPointerOrigin = activityMonitor.mouseLocation }
     isAutoScrolling = active
     if !active {
+      gapWarningDeadline = nil
       activityMonitor.disarmStopClick()
       if !hasGap && hintKey == "ScreenshotLongAutoStopped" { trackingWarning = .normal }
     }
@@ -515,8 +517,16 @@ final class ScrollingScreenshotPanel: NSPanel {
     updateHint(capped: capped, warning: showSlowScrollHint ? .tooFast : .normal)
   }
 
-  func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool? = nil) {
-    if let isTracking { hasGap = !isTracking }
+  func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool? = nil,
+                  appendResult: ScrollingScreenshotStitcher.AppendResult? = nil, now: ContinuousClock.Instant = .now) {
+    if let isTracking {
+      if isAutoScrolling, !isTracking, !hasGap, appendResult == .unmatched {
+        gapWarningDeadline = now + ScrollingScreenshotStitcher.recoveryTimeout
+      } else if let deadline = gapWarningDeadline, isTracking || appendResult == .invalid || now >= deadline {
+        gapWarningDeadline = nil
+      }
+      hasGap = !isTracking
+    }
     if autoHint == "ScreenshotLongLostTrack", isTracking == true {
       autoHint = nil
     }
@@ -532,6 +542,8 @@ final class ScrollingScreenshotPanel: NSPanel {
     editButton?.isEnabled = canOutput
     directions.isEnabled = image != nil && !isAutoScrolling && !captureCapped && !isFinishing
     speedControl.isEnabled = !isAutoScrolling && !isFinishing
+    // Block output immediately, but keep the current hint while the page settles.
+    guard gapWarningDeadline == nil || captureCapped else { return }
     let explicitFailure = ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoTargetChanged",
       "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoNoMotion", "ScreenshotLongAutoClickUnavailable",
       "ScreenshotLongFinishRetry"].contains(autoHint ?? "")

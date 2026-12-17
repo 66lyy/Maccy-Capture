@@ -238,6 +238,116 @@ struct ScreenshotSelectionTests {
     #expect(panel.displayedHintKey == "ScreenshotLongLimit")
   }
 
+  @Test("A transient automatic mismatch blocks output while keeping the capture hint steady")
+  func automaticScrollTransientGap() throws {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    let image = try colorPickerImage()
+    let copy = try colorKey(.keyDown, "c", 8, .command)
+    var copies = 0
+    panel.onFinish = { _ in copies += 1 }
+    panel.update(image, width: image.width, height: image.height, capped: false)
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    let start = ContinuousClock.now
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: start)
+    panel.update(image, width: image.width, height: image.height, capped: false)
+    #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
+    #expect(panel.contentView?.layer?.borderWidth == 0)
+    #expect(panel.performKeyEquivalent(with: copy))
+    #expect(copies == 0)
+    for milliseconds in stride(from: 50, through: 950, by: 50) {
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched,
+                       now: start + .milliseconds(milliseconds))
+      #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive", "frame at \(milliseconds) ms")
+      #expect(panel.contentView?.layer?.borderWidth == 0, "frame at \(milliseconds) ms")
+    }
+    panel.updateHint(capped: false, warning: .normal, isTracking: true, appendResult: .reanchored,
+                     now: start + .milliseconds(950))
+    #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
+    #expect(panel.contentView?.layer?.borderWidth == 0)
+    #expect(panel.performKeyEquivalent(with: copy))
+    #expect(copies == 1)
+  }
+
+  @Test("Every continuously stitched automatic-scroll frame keeps the panel hint calm")
+  func automaticScrollContinuousFramesStayCalm() throws {
+    let width = 80, frameHeight = 160, pageHeight = 720, stride = width * 4
+    let page = (0..<(width * pageHeight)).flatMap { index -> [UInt8] in
+      let row = index / width, column = index % width
+      return [UInt8((row * 37 + column * 19) % 251), UInt8((row * 71 + column * 13) % 251),
+              UInt8((row * 29 + column * 47) % 251), 255]
+    }
+    func frame(_ offset: Int) -> [UInt8] {
+      Array(page[(offset * stride)..<((offset + frameHeight) * stride)])
+    }
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight,
+      maximumPixels: width * pageHeight)
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    let image = try colorPickerImage()
+    panel.update(image, width: image.width, height: image.height, capped: false)
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    let capturedInitialFrame = { stitcher.append(rgba: frame(0), awaitingScrollSettlement: true) }()
+    try #require(capturedInitialFrame)
+    let start = ContinuousClock.now
+    for step in 1...14 {
+      let offset = step * 8
+      let capturedFrame = { stitcher.append(rgba: frame(offset), awaitingScrollSettlement: true) }()
+      try #require(capturedFrame, "frame \(step)")
+      #expect(stitcher.appendResult == .appended && stitcher.isTracking, "frame \(step)")
+      panel.updateHint(capped: false, warning: .normal, isTracking: stitcher.isTracking,
+                       appendResult: stitcher.appendResult, now: start + .milliseconds(step * 50))
+      #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive", "frame \(step)")
+      #expect(panel.contentView?.layer?.borderWidth == 0, "frame \(step)")
+      #expect(stitcher.height == frameHeight + offset, "frame \(step)")
+    }
+  }
+
+  @Test("An unresolved automatic gap warns at the recovery deadline and stays visible on retry")
+  func automaticScrollPersistentGap() {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    let start = ContinuousClock.now
+    let deadline = start + ScrollingScreenshotStitcher.recoveryTimeout
+    for milliseconds in stride(from: 0, through: 950, by: 50) {
+      let instant = start + .milliseconds(milliseconds)
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: instant)
+      #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
+    }
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched,
+                     now: deadline - .milliseconds(1))
+    #expect(panel.displayedHintKey == "ScreenshotLongAutoActive")
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: deadline)
+    #expect(panel.isAutoScrolling && panel.displayedHintKey == "ScreenshotLongLostTrack")
+    #expect(panel.contentView?.layer?.borderWidth == 1)
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched,
+                     now: start + ScrollingScreenshotStitcher.recoveryTimeout)
+    #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongLostTrack")
+  }
+
+  @Test("Invalid frames and manual stops reveal a pending automatic gap immediately", arguments: [false, true])
+  func automaticScrollGapInterruption(manual: Bool) {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    let start = ContinuousClock.now
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: start)
+    if manual {
+      panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
+    } else {
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .invalid,
+                       now: start + .milliseconds(1))
+    }
+    #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongLostTrack")
+  }
+
   @Test("Automatic capture shows both speed and loss warnings until tracking is confirmed")
   func automaticWarningsStayVisible() {
     let panel = ScrollingScreenshotPanel(beside: .zero,
@@ -511,13 +621,20 @@ struct ScreenshotSelectionTests {
       try #require(animation.firstFrameCaptures >= 2 && steps == 1)
       #expect(panel.isAutoScrolling)
       animation.advance = true
-      for _ in 0..<100 where panel.displayedHintKey != "ScreenshotLongLostTrack" && panel.isAutoScrolling {
+      var hintsDuringRecovery: [String] = []
+      for _ in 0..<120 where panel.isAutoScrolling {
         try await Task.sleep(for: .milliseconds(10))
+        if panel.isAutoScrolling {
+          hintsDuringRecovery.append(panel.displayedHintKey)
+          #expect(panel.displayedHintKey == "ScreenshotLongAutoActive")
+          #expect(panel.contentView?.layer?.borderWidth == 0)
+        }
       }
-      #expect(panel.isAutoScrolling)
+      #expect(!hintsDuringRecovery.isEmpty)
+      #expect(hintsDuringRecovery.allSatisfy { $0 == "ScreenshotLongAutoActive" })
+      #expect(!panel.isAutoScrolling)
       #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
       #expect(panel.contentView?.layer?.borderWidth == 1)
-      for _ in 0..<200 where panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
       #expect(steps == 1)
       #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
       #expect(panel.contentView?.layer?.borderWidth == 1)
