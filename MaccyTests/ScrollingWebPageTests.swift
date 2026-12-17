@@ -11,7 +11,8 @@ import WebKit
 struct ScrollingWebPageTests {
   private final class FixtureBundleLocator {}
 
-  @Test("Live animated/hover HTML exports continuous rows and yields to native input", arguments: [false, true])
+  @Test("Live animated/hover HTML exports continuous rows and yields to native input",
+        arguments: [false, true])
   func interactivePage(up: Bool) async throws {
     let viewport = CGSize(width: 640, height: 480)
     let configuration = WKWebViewConfiguration()
@@ -28,6 +29,10 @@ struct ScrollingWebPageTests {
       forResource: "interactive-long-page", withExtension: "html", subdirectory: "Scrolling"))
     web.loadHTMLString(try String(contentsOf: fixture, encoding: .utf8), baseURL: nil)
     try await waitUntil { (try? await web.evaluateJavaScript("window.fixtureReady === true")) as? Bool == true }
+    _ = try await web.evaluateJavaScript("""
+      document.getElementById('composer').remove()
+      document.getElementById('jump').remove()
+      """)
     let initialOffset = 960
     _ = try await web.evaluateJavaScript("scrollTo(0, \(initialOffset))")
     try await Task.sleep(for: .milliseconds(150))
@@ -49,9 +54,14 @@ struct ScrollingWebPageTests {
       addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} }, pointerLocation: { pointer })
     var steps = 0
     var captures = 0
+    weak var activePanel: ScrollingScreenshotPanel?
+    var hintsDuringAutomaticCaptures: [String] = []
     let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
       captureRegion: { _, _, _ in
         captures += 1
+        if activePanel?.isAutoScrolling == true {
+          hintsDuringAutomaticCaptures.append(activePanel?.displayedHintKey ?? "")
+        }
         let image = try await snapshot(web, size: viewport)
         return image
       }, freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
@@ -74,7 +84,9 @@ struct ScrollingWebPageTests {
     window.selectionView.endSelection(at: CGPoint(x: 660, y: 500))
     window.onLongScreenshot?()
     let panel = try #require(window.scrollingPanel)
+    activePanel = panel
     try await waitUntil { panel.image != nil }
+    let normalAutoCaptureStart = hintsDuringAutomaticCaptures.count
     panel.onAutoScroll?(up ? .up : .down)
     try await waitUntil(timeout: .seconds(15)) { steps >= 8 || !panel.isAutoScrolling }
     try #require(steps >= 8 && panel.isAutoScrolling)
@@ -99,6 +111,10 @@ struct ScrollingWebPageTests {
     pointer.x += 12
     #expect(handle(user) === user)
     #expect(!panel.isAutoScrolling && panel.displayedHintKey == "ScreenshotLongAutoStopped")
+    let normalAutoHints = hintsDuringAutomaticCaptures.dropFirst(normalAutoCaptureStart)
+    #expect(!normalAutoHints.isEmpty)
+    #expect(!normalAutoHints.contains("ScreenshotLongLostTrack"),
+      "Normal scrolling showed a lost-track warning")
     let stepsBeforeGap = steps
     let capturesBeforeGap = captures
     try await waitUntil { captures >= capturesBeforeGap + 3 }
@@ -173,6 +189,84 @@ struct ScrollingWebPageTests {
       }
     }
     #expect(mismatchedRows.isEmpty, "Body row mismatches: \(mismatchedRows.prefix(20)); total \(mismatchedRows.count)")
+  }
+
+  @Test("Chat-like animated fixed controls do not flash a lost-track warning during automatic scrolling",
+        arguments: [false, true])
+  func chatLikePageScrollsWithoutTransientWarning(up: Bool) async throws {
+    let viewport = CGSize(width: 640, height: 480)
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let web = WKWebView(frame: CGRect(origin: .zero, size: viewport), configuration: configuration)
+    let host = NSWindow(contentRect: CGRect(x: 80, y: 120, width: viewport.width, height: viewport.height),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    host.isReleasedWhenClosed = false
+    host.contentView = web
+    host.orderFrontRegardless()
+    defer { host.close() }
+    let fixture = try #require(Bundle(for: FixtureBundleLocator.self).url(
+      forResource: "interactive-long-page", withExtension: "html", subdirectory: "Scrolling"))
+    web.loadHTMLString(try String(contentsOf: fixture, encoding: .utf8), baseURL: nil)
+    try await waitUntil { (try? await web.evaluateJavaScript("window.fixtureReady === true")) as? Bool == true }
+    _ = try await web.evaluateJavaScript("document.getElementById('positions').remove()")
+    _ = try await web.evaluateJavaScript("scrollTo(0, 960)")
+    try await Task.sleep(for: .milliseconds(120))
+
+    let display = ScreenshotSelectionController.Display(frame: CGRect(x: 0, y: 0, width: 900, height: 800),
+      captureFrame: CGRect(x: 0, y: 0, width: 900, height: 800), scale: 1)
+    let target = ScreenshotElementDetection.Window(pid: ProcessInfo.processInfo.processIdentifier,
+      frame: display.captureFrame, id: CGWindowID(host.windowNumber))
+    var observe: ((NSEvent) -> NSEvent?)?
+    var pointer = NSPoint(x: 200, y: 200)
+    var activePanel: ScrollingScreenshotPanel?
+    var hintsDuringAutomaticCaptures: [String] = []
+    let monitor = ScrollingScreenshotActivityMonitor(addLocal: { observe = $0; return NSObject() },
+      addGlobal: { _ in nil }, remove: { _ in }, installClickStop: { _ in {} }, pointerLocation: { pointer })
+    var steps = 0
+    let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
+      captureRegion: { _, _, _ in
+        if activePanel?.isAutoScrolling == true {
+          hintsDuringAutomaticCaptures.append(activePanel?.displayedHintKey ?? "")
+        }
+        return try await snapshot(web, size: viewport)
+      }, freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
+      missingAutoScrollPermission: { nil }, requestAutoScrollPermission: { _ in }, scrollWindowAt: { _ in target },
+      postScroll: { _, _, delta in
+        guard let quartz = ScrollingScreenshotAutoScroll.scrollEvent(at: CGPoint(x: 320, y: 240), delta: delta),
+              let event = NSEvent(cgEvent: quartz) else { return false }
+        _ = observe?(event)
+        guard let receiver = web.hitTest(CGPoint(x: 320, y: 240)) else { return false }
+        receiver.scrollWheel(with: event)
+        steps += 1
+        return true
+      })
+    defer { controller.cancel() }
+    let selection = Task { try await controller.select(pinImmediately: false) }
+    try await waitUntil { !controller.windows.isEmpty }
+    let window = try #require(controller.windows.first)
+    window.selectionView.beginSelection(at: CGPoint(x: 20, y: 20))
+    window.selectionView.endSelection(at: CGPoint(x: 660, y: 500))
+    window.onLongScreenshot?()
+    let panel = try #require(window.scrollingPanel)
+    activePanel = panel
+    try await waitUntil { panel.image != nil }
+    panel.onAutoScroll?(up ? .up : .down)
+    try await waitUntil(timeout: .seconds(15)) { steps >= 8 || !panel.isAutoScrolling }
+    try #require(steps >= 8 && panel.isAutoScrolling)
+    #expect(!hintsDuringAutomaticCaptures.isEmpty)
+    #expect(hintsDuringAutomaticCaptures.allSatisfy { $0 == "ScreenshotLongAutoActive" })
+    #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
+
+    let user = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: CGPoint(x: 200, y: viewport.height - 12),
+      modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber,
+      context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+    let handle = try #require(observe)
+    pointer.x += 12
+    #expect(handle(user) === user)
+    #expect(!panel.isAutoScrolling && panel.displayedHintKey == "ScreenshotLongAutoStopped")
+    #expect(!panel.hasGap)
+    controller.cancel()
+    _ = try await selection.value
   }
 
   private func waitUntil(timeout: Duration = .seconds(5),

@@ -470,7 +470,7 @@ struct ScreenshotSelectionTests {
   }
 
   enum AutoScrollContent: CaseIterable, Sendable {
-    case plain, hoverCard, settling, animatedPulse, speedSwitch, animation, missing, gap, immediateFinish
+    case plain, hoverCard, settling, animatedPulse, speedSwitch, animation, transientCapture, missing, gap, immediateFinish
     case transientFinish, persistentFinish, movingFinish, delayedFinish, delayedFirstMotion
   }
 
@@ -508,6 +508,8 @@ struct ScreenshotSelectionTests {
     var missing: AutoScrollPermission? = .accessibility
     var requests: [AutoScrollPermission] = []
     var hoverFrameCaptured = false
+    weak var activePanel: ScrollingScreenshotPanel?
+    var hintsDuringAutomaticCaptures: [String] = []
     func frame(at offset: Int, phase: Int = 0) -> [UInt8] {
       var bytes = Array(page[(offset * width * 4)..<((offset + height) * width * 4)])
       if phase > 0 {
@@ -537,8 +539,14 @@ struct ScreenshotSelectionTests {
     }
     let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
       captureRegion: { _, _, _ in
+        if activePanel?.isAutoScrolling == true {
+          hintsDuringAutomaticCaptures.append(activePanel?.displayedHintKey ?? "")
+        }
         let pixels: [UInt8]
         switch (content, steps > 0) {
+        case (.transientCapture, true) where steps == 1 && animation.transitionCaptures == 0:
+          animation.transitionCaptures += 1
+          throw ScreenshotCaptureSession.Failure.captureFailed
         case (.delayedFirstMotion, true) where lastPulse.map({ $0.duration(to: .now) < .milliseconds(1200) }) == true:
           pixels = frame(at: initialOffset)
         case (.transientFinish, true) where steps == 2 && animation.transitionCaptures == 0:
@@ -601,6 +609,7 @@ struct ScreenshotSelectionTests {
     window.selectionView.endSelection(at: NSPoint(x: 80, y: 80))
     window.onLongScreenshot?()
     let panel = try #require(window.scrollingPanel)
+    activePanel = panel
     for _ in 0..<200 where panel.image == nil { try await Task.sleep(for: .milliseconds(10)) }
     try #require(panel.image != nil)
     panel.onAutoScroll?(up ? .up : .down)
@@ -654,6 +663,16 @@ struct ScreenshotSelectionTests {
       for _ in 0..<200 where steps < 4 { try await Task.sleep(for: .milliseconds(10)) }
       try #require(steps == 4)
       panel.onStopAutoScroll?()
+    } else if content == .transientCapture {
+      for _ in 0..<300 where steps < 3 && panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
+      try #require(steps >= 3 && panel.isAutoScrolling)
+      #expect(!panel.hasGap)
+      #expect(panel.displayedHintKey == "ScreenshotLongAutoActive")
+      #expect(!hintsDuringAutomaticCaptures.isEmpty)
+      #expect(hintsDuringAutomaticCaptures.allSatisfy { $0 == "ScreenshotLongAutoActive" })
+      let stop = try #require(stopClick)
+      stop()
+      #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
     } else if content == .delayedFirstMotion {
       for _ in 0..<200 where steps == 0 { try await Task.sleep(for: .milliseconds(10)) }
       try #require(steps == 1)

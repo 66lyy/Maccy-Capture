@@ -507,6 +507,18 @@ final class ScreenshotSelectionController {
     }
   }
 
+  private func waitForScrollingCapture(after delay: Duration) async throws {
+    let earliestNextCapture = ContinuousClock.now + ScrollingScreenshotCadence.minimumDelay
+    let sleeper = Task { try await Task.sleep(for: delay) }
+    scrollingDelayTask = sleeper
+    do {
+      try await sleeper.value
+    } catch {
+      try await ContinuousClock().sleep(until: earliestNextCapture)
+    }
+    scrollingDelayTask = nil
+  }
+
   private func makeWindow(
     display: Display, imageIndex: Int, images: FrozenSelectionImages,
     frozenWindows: [ScreenshotElementDetection.Window], pinImmediately: Bool, removeWindowShadow: Bool
@@ -629,6 +641,7 @@ final class ScreenshotSelectionController {
       var needsAutoScrollBaseline = false
       var autoScrollGeneration = UUID()
       var autoScrollReadyAt = ContinuousClock.now
+      var captureFailureBeganAt: ContinuousClock.Instant?
       var settleUntil: ContinuousClock.Instant?
       var pendingOutput: (request: ScrollingOutput, started: ContinuousClock.Instant)?
       var captureComplete = false
@@ -636,6 +649,7 @@ final class ScreenshotSelectionController {
         autoScrollGeneration = UUID()
         autoScrollReadyAt = .now + .milliseconds(150)
         needsAutoScrollBaseline = true
+        captureFailureBeganAt = nil
       } didStep: { noMotionTimeout in
         let now = ContinuousClock.now
         settleUntil = now + noMotionTimeout
@@ -724,11 +738,38 @@ final class ScreenshotSelectionController {
             if panel.isAutoScrolling || settleUntil != nil { try await ContinuousClock().sleep(until: autoScrollReadyAt) }
             guard captureGeneration == autoScrollGeneration else { continue }
             let captureStarted = ContinuousClock.now
-            let frame = try? await captureRegion(display, captureRect, ids)
+            let frame: NSImage?
+            let captureFailed: Bool
+            do {
+              frame = try await captureRegion(display, captureRect, ids)
+              captureFailed = false
+            } catch {
+              frame = nil
+              captureFailed = true
+            }
             guard !Task.isCancelled, isSelecting else { return }
             guard captureGeneration == autoScrollGeneration else { continue }
             let cgImage = frame?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             let now = ContinuousClock.now
+            if (captureFailed || cgImage == nil), panel.isAutoScrolling {
+              // Keep the last trusted stitch anchor when a capture fails briefly.
+              let startedAt = captureFailureBeganAt ?? now
+              captureFailureBeganAt = startedAt
+              if startedAt.duration(to: now) >= ScrollingScreenshotStitcher.recoveryTimeout {
+                panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .invalid)
+                advanceAutoScroll(ScrollingScreenshotProcessor.Update(
+                  thumbnail: nil, width: 0, height: 0, capReached: false, showSlowScrollHint: false,
+                  warning: .lostTrack, appendResult: .invalid, isTracking: false, matchedShift: nil,
+                  maximumMatchableShift: 0
+                ))
+                captureFailureBeganAt = nil
+              }
+              let elapsed = started.duration(to: now)
+              let retryDelay = max(ScrollingScreenshotCadence.minimumDelay, .milliseconds(50) - max(.zero, elapsed))
+              try await waitForScrollingCapture(after: retryDelay)
+              continue
+            }
+            if cgImage != nil { captureFailureBeganAt = nil }
             let refreshDue = lastThumbnailUpdate.map { $0.duration(to: now) >= .milliseconds(500) } ?? true
             let automatic = panel.isAutoScrolling || settleUntil != nil
             let update = try await processor.append(
@@ -772,14 +813,7 @@ final class ScreenshotSelectionController {
             let active = scrollingLastActivity.map { $0.duration(to: .now) < .milliseconds(200) } ?? false
             let delay = cadence.delay(after: update.appendResult, elapsed: started.duration(to: .now),
               scrollIsActive: active, automaticScroll: panel.isAutoScrolling)
-            let earliestNextCapture = ContinuousClock.now + ScrollingScreenshotCadence.minimumDelay
-            let sleeper = Task { try await Task.sleep(for: delay) }
-            scrollingDelayTask = sleeper
-            do { try await sleeper.value }
-            catch {
-              try await ContinuousClock().sleep(until: earliestNextCapture)
-            }
-            scrollingDelayTask = nil
+            try await waitForScrollingCapture(after: delay)
           } catch ScrollingScreenshotProcessor.Failure.invalidFrame where !retriedInitialFrame {
             retriedInitialFrame = true
             try? await Task.sleep(for: .milliseconds(100))
