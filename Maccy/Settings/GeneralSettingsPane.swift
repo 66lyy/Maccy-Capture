@@ -72,8 +72,6 @@ struct GeneralSettingsPane: View {
         Divider()
         option(.screenshotRemoveWindowShadow, "ScreenshotRemoveWindowShadow")
         Divider()
-        option(.screenshotWindowBackdrop, "ScreenshotWindowBackdrop")
-        Divider()
         option(.automaticPinStackingEnabled, Text(verbatim: String(
           localized: "ScreenshotAutoStackPins",
           defaultValue: "Automatically stack pinned screenshots",

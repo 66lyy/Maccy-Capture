@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Remover a sombra da janela";
-"ScreenshotWindowBackdrop" = "Adicionar um fundo à janela";
 "ScreenshotWindowCascadeHint" = "Clique com ⇧ para adicionar ou remover janelas";
 "ScreenshotColorFormatHint" = "Manter C · Espaço para alternar";
 "sc_cycleSearchTag" = "Alternar filtro de pesquisa";

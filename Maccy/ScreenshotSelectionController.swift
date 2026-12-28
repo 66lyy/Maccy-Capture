@@ -587,8 +587,7 @@ final class ScreenshotSelectionController {
       let ids = Set(targets.map(\.id))
       let native = frozenWindows.filter { ids.contains($0.id) }
       let result = try await ScreenshotCaptureSession.captureWindows(
-        native, on: display, snapshots: images.snapshots, removeShadow: removeWindowShadow,
-        addBackdrop: Defaults[.screenshotWindowBackdrop]
+        native, on: display, snapshots: images.snapshots, removeShadow: removeWindowShadow
       )
       return (result.image, Self.screenRectangle(result.frame, display: display))
     }

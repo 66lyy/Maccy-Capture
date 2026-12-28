@@ -63,7 +63,6 @@ nonisolated extension Defaults.Keys {
   static let removeFormattingByDefault = Key<Bool>("removeFormattingByDefault", default: false, suite: preferencesSuite)
   static let searchMode = Key<Search.Mode>("searchMode", default: .exact, suite: preferencesSuite)
   static let screenshotRemoveWindowShadow = Key<Bool>("screenshotRemoveWindowShadow", default: false, suite: preferencesSuite)
-  static let screenshotWindowBackdrop = Key<Bool>("screenshotWindowBackdrop", default: false, suite: preferencesSuite)
   static let automaticPinStackingEnabled = Key<Bool>("automaticPinStackingEnabled", default: true, suite: preferencesSuite)
   static let screenshotColorFormat = Key<String>("screenshotColorFormat", default: "hex", suite: preferencesSuite)
   static let annotationToolOrder = Key<[Int]>("annotationToolOrder", default: [], suite: preferencesSuite)

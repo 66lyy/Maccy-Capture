@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "إزالة ظل النافذة";
-"ScreenshotWindowBackdrop" = "إضافة خلفية للنافذة";
 "ScreenshotWindowCascadeHint" = "⇧ مع النقر لإضافة نوافذ أو إزالتها";
 "ScreenshotColorFormatHint" = "اضغط مطولًا على C · المسافة للتبديل";
 "sc_cycleSearchTag" = "تبديل مرشح البحث";

@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Fjern vindusskygge";
-"ScreenshotWindowBackdrop" = "Legg til bakgrunn for vinduet";
 "ScreenshotWindowCascadeHint" = "Klikk med ⇧ for å legge til eller fjerne vinduer";
 "ScreenshotColorFormatHint" = "Hold C · Mellomrom bytter";
 "sc_cycleSearchTag" = "Bytt søkefilter";

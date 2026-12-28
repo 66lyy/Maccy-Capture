@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Xóa bóng của cửa sổ";
-"ScreenshotWindowBackdrop" = "Thêm nền cho cửa sổ";
 "ScreenshotWindowCascadeHint" = "Giữ ⇧ và bấm để thêm hoặc bỏ cửa sổ";
 "ScreenshotColorFormatHint" = "Giữ C · Space để đổi";
 "sc_cycleSearchTag" = "Chuyển bộ lọc tìm kiếm";

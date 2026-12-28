@@ -76,7 +76,7 @@ struct ScreenshotCaptureTests {
     #expect(closes == 1)
   }
 
-  @Test("Window compositing keeps transparent gaps, stacking order and the backdrop padding")
+  @Test("Window compositing keeps transparent gaps and stacking order")
   func windowCompositing() throws {
     func layer(_ color: NSColor) throws -> CGImage {
       let context = try #require(CGContext(
@@ -98,12 +98,6 @@ struct ScreenshotCaptureTests {
     #expect(pixels.colorAt(x: 1, y: 1)?.redComponent == 1)
     #expect(pixels.colorAt(x: 4, y: 4)?.blueComponent == 1)
     #expect(pixels.colorAt(x: 9, y: 1)?.alphaComponent == 0)
-    let result = try #require(ScreenshotCaptureSession.windowBackdrop(image, scale: 2))
-    let padded = NSBitmapImageRep(cgImage: result)
-    #expect(result.width == 138 && result.height == 138)
-    #expect(padded.colorAt(x: 2, y: 2)?.alphaComponent == 1)
-    #expect(padded.colorAt(x: 68, y: 68)?.blueComponent == 1)
-    #expect(padded.colorAt(x: 135, y: 2) != padded.colorAt(x: 2, y: 135))
   }
 
   @Test("Inferred leading and trailing misses require informative body confirmation",

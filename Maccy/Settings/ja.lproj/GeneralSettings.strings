@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "ウインドウの影を取り除く";
-"ScreenshotWindowBackdrop" = "ウインドウに背景を追加";
 "ScreenshotWindowCascadeHint" = "⇧ キーを押しながらクリックしてウインドウを追加・解除";
 "ScreenshotColorFormatHint" = "C を長押し · スペースで切替";
 "sc_cycleSearchTag" = "検索フィルタを切り替える";

@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Usuń cień okna";
-"ScreenshotWindowBackdrop" = "Dodaj tło okna";
 "ScreenshotWindowCascadeHint" = "Kliknij z ⇧, aby dodać lub usunąć okna";
 "ScreenshotColorFormatHint" = "Przytrzymaj C · Spacja zmienia";
 "sc_cycleSearchTag" = "Przełącz filtr wyszukiwania";

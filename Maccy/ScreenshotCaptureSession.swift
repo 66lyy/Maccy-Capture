@@ -182,7 +182,7 @@ final class ScreenshotCaptureSession {
 
   static func captureWindows(
     _ targets: [ScreenshotElementDetection.Window], on display: ScreenshotSelectionController.Display,
-    snapshots: [CGWindowID: WindowLayer], removeShadow: Bool, addBackdrop: Bool
+    snapshots: [CGWindowID: WindowLayer], removeShadow: Bool
   ) async throws -> (image: CGImage, frame: NSRect) {
     guard !AppDelegate.isTesting else { throw Failure.captureFailed }
     let bounds = targets.reduce(NSRect.null) { $0.union($1.frame) }
@@ -237,11 +237,9 @@ final class ScreenshotCaptureSession {
     }
     try Task.checkCancellation()
     guard scale > 0 else { throw Failure.captureFailed }
-    let padded = addBackdrop ? windowBackdrop(image, scale: scale) : image
-    guard let padded else { throw Failure.captureFailed }
-    let width = CGFloat(padded.width) / scale
-    let height = CGFloat(padded.height) / scale
-    return (padded, CGRect(
+    let width = CGFloat(image.width) / scale
+    let height = CGFloat(image.height) / scale
+    return (image, CGRect(
       x: imageBounds.midX - width / 2, y: imageBounds.midY - height / 2, width: width, height: height
     ))
   }
@@ -309,25 +307,6 @@ final class ScreenshotCaptureSession {
       )
       context.draw(image, in: rect.integral)
     }
-    return context.makeImage()
-  }
-
-  static func windowBackdrop(_ image: CGImage, scale: CGFloat) -> CGImage? {
-    let padding = Int((32 * scale).rounded())
-    let width = image.width + 2 * padding
-    let height = image.height + 2 * padding
-    guard let context = windowCanvas(width: width, height: height, colorSpace: image.colorSpace),
-          let gradient = CGGradient(
-            colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-            colors: [
-              CGColor(red: 0.22, green: 0.34, blue: 0.66, alpha: 1),
-              CGColor(red: 0.56, green: 0.33, blue: 0.67, alpha: 1)
-            ] as CFArray, locations: [0, 1]
-          ) else { return nil }
-    context.drawLinearGradient(
-      gradient, start: .zero, end: CGPoint(x: width, y: height), options: []
-    )
-    context.draw(image, in: CGRect(x: padding, y: padding, width: image.width, height: image.height))
     return context.makeImage()
   }
 

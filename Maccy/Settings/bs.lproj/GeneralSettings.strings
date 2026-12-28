@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Ukloni sjenu prozora";
-"ScreenshotWindowBackdrop" = "Dodaj pozadinu prozora";
 "ScreenshotWindowCascadeHint" = "Kliknite uz ⇧ za dodavanje ili uklanjanje prozora";
 "ScreenshotColorFormatHint" = "Držite C · Razmak mijenja";
 "sc_cycleSearchTag" = "Promijeni filter pretrage";

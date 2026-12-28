@@ -241,7 +241,6 @@
 "PinnedClickThroughHint" = "让点击和滚动穿过所有贴图，直接操作后面的窗口；再按一次恢复贴图交互。";
 "PinnedClickThroughOff" = "关闭贴图鼠标穿透";
 "ScreenshotRemoveWindowShadow" = "移除窗口阴影";
-"ScreenshotWindowBackdrop" = "添加窗口美化背景";
 "ScreenshotWindowCascadeHint" = "按住 ⇧ 点击以添加或移除窗口";
 "ScreenshotColorFormatHint" = "按住 C · 空格切换格式";
 "sc_cycleSearchTag" = "切换搜索标签";

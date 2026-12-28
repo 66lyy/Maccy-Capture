@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "विंडो की छाया हटाएँ";
-"ScreenshotWindowBackdrop" = "विंडो की पृष्ठभूमि जोड़ें";
 "ScreenshotWindowCascadeHint" = "विंडो जोड़ने या हटाने के लिए ⇧ दबाकर क्लिक करें";
 "ScreenshotColorFormatHint" = "C दबाए रखें · स्पेस से बदलें";
 "sc_cycleSearchTag" = "खोज फ़िल्टर बदलें";

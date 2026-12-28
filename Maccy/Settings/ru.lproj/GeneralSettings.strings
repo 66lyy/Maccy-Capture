@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Убрать тень окна";
-"ScreenshotWindowBackdrop" = "Добавить фон окна";
 "ScreenshotWindowCascadeHint" = "Нажмите с ⇧, чтобы добавить или убрать окна";
 "ScreenshotColorFormatHint" = "Удерживайте C · Пробел — формат";
 "sc_cycleSearchTag" = "Переключить фильтр поиска";

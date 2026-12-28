@@ -42,7 +42,6 @@
 "ToolbarOutputGroup" = "Actions";
 "ToolbarStyleGroup" = "Color and size";
 "ScreenshotRemoveWindowShadow" = "Прибрати тінь вікна";
-"ScreenshotWindowBackdrop" = "Додати тло до вікна";
 "ScreenshotWindowCascadeHint" = "Клацніть з ⇧, щоб додати або прибрати вікна";
 "ScreenshotColorFormatHint" = "Утримуйте C · Пробіл — формат";
 "sc_cycleSearchTag" = "Перемкнути фільтр пошуку";
