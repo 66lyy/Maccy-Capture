@@ -413,7 +413,12 @@ nonisolated struct ScrollingScreenshotStitcher {
     for columns in [0..<binCount] + matchingColumns(differences) {
       if !allowLocal {
         let bodyStart = differences.lastIndex(where: { $0 < columns.upperBound }).map { $0 + 1 } ?? 0
-        guard bodyStart <= frameHeight / 8 else { continue }
+        let edgeRows = max(4, frameHeight / 16)
+        // Window chrome such as Excel's bottom scrollbar can repaint a short
+        // edge while the document itself remains stationary.
+        let edgeOnly = differences.indices.filter { differences[$0] < columns.upperBound }
+          .allSatisfy { $0 >= frameHeight - edgeRows }
+        guard bodyStart <= frameHeight / 8 || edgeOnly else { continue }
         let information = rowInformation(in: next, columns: columns)
         let rows = (bodyStart..<frameHeight).filter { information.informative[$0] }
         // A blank worksheet can have no informative rows at all. Once the
@@ -422,7 +427,7 @@ nonisolated struct ScrollingScreenshotStitcher {
         // vote on. Keep the stronger evidence requirement whenever the body
         // contains visible detail.
         let bodyMatches = differences.allSatisfy { $0 >= columns.upperBound }
-        if !bodyMatches {
+        if !bodyMatches && !edgeOnly {
           guard rows.count >= min(8, frameHeight),
                 Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { continue }
         }
@@ -599,6 +604,18 @@ nonisolated struct ScrollingScreenshotStitcher {
     let next = rowSignatures(rgba)
     if !awaitingScrollSettlement && failedFrames >= 2 { isLost = true }
     if rejectedValues == next.values {
+      // Recheck a repeated frame after the scroll settles. This can be a
+      // stationary edge frame that was captured during a transient repaint,
+      // while an actual gap still needs to remain unmatched.
+      if awaitingScrollSettlement && !isLost {
+        let differences = rowDifferences(in: next, rows: 0..<frameHeight, shift: 0)
+        if matchStationary(next, differences: differences, allowLocal: false) {
+          appendResult = .unchanged
+          failedFrames = 0
+          rejectedValues = nil
+          return false
+        }
+      }
       appendResult = awaitingScrollSettlement ? .unmatched : .unchanged
       return false
     }

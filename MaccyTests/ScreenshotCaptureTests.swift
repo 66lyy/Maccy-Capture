@@ -1194,20 +1194,29 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.height == 1440)
   }
 
-  @Test("An empty worksheet with a changing scrollbar stays tracked at the scroll edge")
+  @Test("An empty worksheet with changing edge chrome stays tracked at the scroll edge")
   func scrollingEmptyWorksheetEdge() {
     let width = 640
     let frameHeight = 480
     let stride = width * 4
     let blank = [UInt8](repeating: 255, count: frameHeight * stride)
 
-    func frame(scrollbar: UInt8?) -> [UInt8] {
+    func frame(scrollbar: UInt8?, footer: UInt8?) -> [UInt8] {
       var bytes = blank
-      guard let scrollbar else { return bytes }
-      for row in 80..<180 {
-        for column in (width - 6)..<width {
-          let index = (row * width + column) * 4
-          for channel in 0..<3 { bytes[index + channel] = scrollbar }
+      if let scrollbar {
+        for row in 80..<180 {
+          for column in (width - 6)..<width {
+            let index = (row * width + column) * 4
+            for channel in 0..<3 { bytes[index + channel] = scrollbar }
+          }
+        }
+      }
+      if let footer {
+        for row in (frameHeight - 12)..<frameHeight {
+          for column in 0..<width {
+            let index = (row * width + column) * 4
+            for channel in 0..<3 { bytes[index + channel] = footer }
+          }
         }
       }
       return bytes
@@ -1215,10 +1224,13 @@ struct ScreenshotCaptureTests {
 
     var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight,
       maximumPixels: width * 1600)
-    #expect({ stitcher.append(rgba: frame(scrollbar: 100)) }())
+    #expect({ stitcher.append(rgba: frame(scrollbar: 100, footer: 100)) }())
     let saved = stitcher.pixels
-    for scrollbar in [140, 180, nil, 160, 120, nil] as [UInt8?] {
-      #expect({ !stitcher.append(rgba: frame(scrollbar: scrollbar), awaitingScrollSettlement: true) }())
+    let edgeFrames: [(UInt8?, UInt8?)] = [(140, 140), (180, 180), (nil, 160),
+      (160, 120), (120, nil), (nil, 100)]
+    for (scrollbar, footer) in edgeFrames {
+      #expect({ !stitcher.append(rgba: frame(scrollbar: scrollbar, footer: footer),
+                                 awaitingScrollSettlement: true) }())
       #expect(stitcher.appendResult == .unchanged)
       #expect(stitcher.isTracking)
       #expect(stitcher.matchedShift == nil && stitcher.height == frameHeight)
