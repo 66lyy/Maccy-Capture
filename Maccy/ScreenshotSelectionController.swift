@@ -55,7 +55,7 @@ nonisolated struct ScrollingScreenshotAutoScroll {
     event.cgEvent?.getIntegerValueField(.eventSourceUserData) == eventTag
   }
   enum Direction { case up, down }
-  enum Action: Equatable { case wait, step, stop, noMotion }
+  enum Action: Equatable { case wait, step, stop, noMotion, reachedEnd }
   enum Speed: Int, CaseIterable {
     case slow, standard, fast
 
@@ -104,7 +104,8 @@ nonisolated struct ScrollingScreenshotAutoScroll {
         hasMoved = true
       }
       guard let lastMotion else {
-        return lastStep.duration(to: now) >= noMotionTimeout ? .noMotion : .wait
+        guard lastStep.duration(to: now) >= noMotionTimeout else { return .wait }
+        return hasMoved ? .reachedEnd : .noMotion
       }
       guard lastMotion.duration(to: now) >= Self.settlingDelay,
             lastStep.duration(to: now) >= speed.interval else { return .wait }
@@ -122,13 +123,14 @@ final class ScreenshotSelectionController {
   )
 
   private enum AutoScrollStopReason: String {
-    case manual, lostTrack, noMotion, permission, target, targetChanged, eventUnavailable, clickUnavailable, invalid, capped
+    case manual, lostTrack, noMotion, reachedEnd, permission, target, targetChanged, eventUnavailable, clickUnavailable, invalid, capped
 
     var hintKey: String {
       switch self {
       case .manual: "ScreenshotLongAutoStopped"
       case .lostTrack, .invalid: "ScreenshotLongLostTrack"
       case .noMotion: "ScreenshotLongAutoNoMotion"
+      case .reachedEnd: "ScreenshotLongAutoReachedEnd"
       case .permission: "ScreenshotLongAutoPermission"
       case .target: "ScreenshotLongAutoTarget"
       case .targetChanged: "ScreenshotLongAutoTargetChanged"
@@ -494,6 +496,8 @@ final class ScreenshotSelectionController {
         didStep(automatic.noMotionTimeout)
       } else if action == .noMotion {
         stop(.noMotion)
+      } else if action == .reachedEnd {
+        stop(.reachedEnd)
       } else if action == .stop {
         let speed = automatic.speed.rawValue
         Self.autoScrollLogger.notice("""

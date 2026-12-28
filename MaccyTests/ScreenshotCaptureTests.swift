@@ -1194,6 +1194,38 @@ struct ScreenshotCaptureTests {
     #expect(stitcher.height == 1440)
   }
 
+  @Test("An empty worksheet with a changing scrollbar stays tracked at the scroll edge")
+  func scrollingEmptyWorksheetEdge() {
+    let width = 640
+    let frameHeight = 480
+    let stride = width * 4
+    let blank = [UInt8](repeating: 255, count: frameHeight * stride)
+
+    func frame(scrollbar: UInt8?) -> [UInt8] {
+      var bytes = blank
+      guard let scrollbar else { return bytes }
+      for row in 80..<180 {
+        for column in (width - 6)..<width {
+          let index = (row * width + column) * 4
+          for channel in 0..<3 { bytes[index + channel] = scrollbar }
+        }
+      }
+      return bytes
+    }
+
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: frameHeight,
+      maximumPixels: width * 1600)
+    #expect({ stitcher.append(rgba: frame(scrollbar: 100)) }())
+    let saved = stitcher.pixels
+    for scrollbar in [140, 180, nil, 160, 120, nil] as [UInt8?] {
+      #expect({ !stitcher.append(rgba: frame(scrollbar: scrollbar), awaitingScrollSettlement: true) }())
+      #expect(stitcher.appendResult == .unchanged)
+      #expect(stitcher.isTracking)
+      #expect(stitcher.matchedShift == nil && stitcher.height == frameHeight)
+      #expect(stitcher.pixels == saved)
+    }
+  }
+
   @Test("Downward scrolling appends only new rows, including repeated captures")
   func scrollingDown() {
     var stitcher = ScrollingScreenshotStitcher(width: 8, height: 24, maximumPixels: 8 * 100)

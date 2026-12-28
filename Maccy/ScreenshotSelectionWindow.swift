@@ -491,7 +491,12 @@ final class ScrollingScreenshotPanel: NSPanel {
     if !active {
       gapWarningDeadline = nil
       activityMonitor.disarmStopClick()
-      if !hasGap && hintKey == "ScreenshotLongAutoStopped" { trackingWarning = .normal }
+      if hintKey == "ScreenshotLongAutoReachedEnd" {
+        hasGap = false
+        trackingWarning = .normal
+      } else if !hasGap && hintKey == "ScreenshotLongAutoStopped" {
+        trackingWarning = .normal
+      }
     }
     accessButton.isHidden = hintKey != "ScreenshotLongAutoPermission" && hintKey != "ScreenshotLongAutoClickUnavailable"
     autoHint = hintKey

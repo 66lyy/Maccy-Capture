@@ -416,8 +416,16 @@ nonisolated struct ScrollingScreenshotStitcher {
         guard bodyStart <= frameHeight / 8 else { continue }
         let information = rowInformation(in: next, columns: columns)
         let rows = (bodyStart..<frameHeight).filter { information.informative[$0] }
-        guard rows.count >= min(8, frameHeight),
-              Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { continue }
+        // A blank worksheet can have no informative rows at all. Once the
+        // scrollbar columns are masked, an entirely matching body is still
+        // reliable stationary evidence even though there are no hashes to
+        // vote on. Keep the stronger evidence requirement whenever the body
+        // contains visible detail.
+        let bodyMatches = differences.allSatisfy { $0 >= columns.upperBound }
+        if !bodyMatches {
+          guard rows.count >= min(8, frameHeight),
+                Set(rows.map { information.hashes[$0] }).count >= min(4, frameHeight) else { continue }
+        }
         signatures = next
       } else {
         // Keep the reference aligned with the pixels already on the canvas.

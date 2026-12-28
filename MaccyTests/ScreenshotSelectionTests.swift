@@ -23,7 +23,7 @@ struct ScreenshotSelectionTests {
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(499)) == .wait)
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(500)) == .step)
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1499)) == .wait)
-    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1500)) == .noMotion)
+    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1500)) == .reachedEnd)
     var stationary = ScrollingScreenshotAutoScroll(.down, target: target)
     #expect(stationary.advance(after: .appended, now: start) == .step)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(1)) == .wait)
@@ -61,7 +61,7 @@ struct ScreenshotSelectionTests {
     #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(1880)) == .step)
     #expect(recovered.advance(after: .unmatched, isTracking: false, now: start + .milliseconds(2000)) == .wait)
     #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(2250)) == .wait)
-    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(2880)) == .noMotion)
+    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(2880)) == .reachedEnd)
   }
 
   @Test("Scroll speed enforces a step interval even when frames settle immediately",
@@ -265,6 +265,26 @@ struct ScreenshotSelectionTests {
     panel.updateHint(capped: false, warning: .normal, isTracking: true, appendResult: .reanchored,
                      now: start + .milliseconds(950))
     #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
+    #expect(panel.contentView?.layer?.borderWidth == 0)
+    #expect(panel.performKeyEquivalent(with: copy))
+    #expect(copies == 1)
+  }
+
+  @Test("Reaching the scroll edge clears a pending gap and keeps output enabled")
+  func automaticScrollReachedEnd() throws {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
+    defer { panel.close() }
+    let image = try colorPickerImage()
+    let copy = try colorKey(.keyDown, "c", 8, .command)
+    var copies = 0
+    panel.onFinish = { _ in copies += 1 }
+    panel.update(image, width: image.width, height: image.height, capped: false)
+    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
+    #expect(panel.hasGap)
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoReachedEnd")
+    #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoReachedEnd")
     #expect(panel.contentView?.layer?.borderWidth == 0)
     #expect(panel.performKeyEquivalent(with: copy))
     #expect(copies == 1)
