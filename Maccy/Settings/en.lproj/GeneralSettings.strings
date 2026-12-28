@@ -141,7 +141,7 @@
 "ScreenshotMenu" = "Capture";
 "ScreenshotCaptureNow" = "Capture";
 "ScreenshotMainHint" = "Capture the main display and annotate in place. Use the attached toolbar to copy, pin, or save.";
-"ScreenshotSelectionHint" = "Drag to select. Move inside the box or drag a corner, then use the toolbar to annotate, copy, or pin. Esc cancels.";
+"ScreenshotSelectionHint" = "Drag to select. Move inside the box or drag a corner or edge to resize, then use the toolbar to annotate, copy, or pin. Esc cancels.";
 "ScreenshotPinHint" = "Drag to select an area. Release to pin it on screen; press Esc to cancel.";
 "ScreenshotSelectionInstructions" = "Click an element or drag to select · Arrow keys for precision · Esc cancels";
 "ScreenshotEditSelection" = "Annotate";

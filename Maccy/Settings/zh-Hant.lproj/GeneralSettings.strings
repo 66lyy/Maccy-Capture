@@ -103,7 +103,7 @@
 "ScreenshotMenu" = "截圖";
 "ScreenshotCaptureNow" = "立即截圖";
 "ScreenshotMainHint" = "擷取整個主螢幕，右下角顯示圖片縮圖，2 秒後自動收起。";
-"ScreenshotSelectionHint" = "拖曳框選後可複製、貼圖或標註；Enter 複製，P 貼圖，E 先標註再複製，Esc 取消。";
+"ScreenshotSelectionHint" = "拖曳框選，框內拖曳可移動，四角和四邊中點可調整大小；可使用工具列複製、貼圖或標註，Esc 取消。";
 "ScreenshotPinHint" = "拖曳框選，放開滑鼠直接貼到螢幕；按 Esc 取消。";
 "ScreenshotSelectionInstructions" = "點擊元素或拖曳框選 · 方向鍵微調 · Esc 取消";
 "ScreenshotSelectionPinInstructions" = "拖曳框選 · 放開即貼圖 · Esc 取消";

@@ -4,6 +4,10 @@ import Defaults
 nonisolated enum ScreenshotToolbarItem: String, CaseIterable, Sendable {
   case undo, redo, longScreenshot, recognizeText, save, copy, pin, cancel, palette, customColor, size
 
+  // Keep primary output actions together for a clean first-use layout. Saved orders still take precedence.
+  static let defaultOrder: [Self] = [.copy, .save, .pin, .recognizeText, .longScreenshot, .cancel, .undo, .redo,
+    .palette, .customColor, .size]
+
   enum Group: String, CaseIterable, Sendable {
     case tools, history, output, style
 
@@ -88,7 +92,8 @@ nonisolated enum ScreenshotToolbarItem: String, CaseIterable, Sendable {
   // Items follow the order chosen in Settings within their toolbar group; items added later are appended.
   static func items(in group: Group, order: [String], disabled: [String]) -> [Self] {
     var items: [Self] = []
-    for item in order.compactMap(Self.init(rawValue:)) + allCases where item.group == group && !items.contains(item) {
+    let preferred = order.isEmpty ? defaultOrder : order.compactMap(Self.init(rawValue:))
+    for item in preferred + allCases where item.group == group && !items.contains(item) {
       items.append(item)
     }
     return items.filter { !disabled.contains($0.rawValue) }

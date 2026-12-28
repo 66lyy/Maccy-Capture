@@ -1896,6 +1896,48 @@ struct ScreenshotSelectionTests {
     #expect(captures == 0)
   }
 
+  @Test("An existing selection resizes from each edge without changing the other dimension")
+  func resizeSelectionEdges() {
+    let view = ScreenshotSelectionView(
+      frame: NSRect(x: 0, y: 0, width: 400, height: 300), scale: 2, pinImmediately: false
+    )
+    view.beginSelection(at: NSPoint(x: 20, y: 30))
+    view.endSelection(at: NSPoint(x: 120, y: 130))
+
+    view.beginSelection(at: NSPoint(x: 70, y: 130))
+    view.endSelection(at: NSPoint(x: 70, y: 170))
+    #expect(view.selectedRect == NSRect(x: 20, y: 30, width: 100, height: 140))
+
+    view.beginSelection(at: NSPoint(x: 120, y: 100))
+    view.endSelection(at: NSPoint(x: 160, y: 100))
+    #expect(view.selectedRect == NSRect(x: 20, y: 30, width: 140, height: 140))
+
+    view.beginSelection(at: NSPoint(x: 90, y: 30))
+    view.endSelection(at: NSPoint(x: 90, y: 10))
+    #expect(view.selectedRect == NSRect(x: 20, y: 10, width: 140, height: 160))
+
+    view.beginSelection(at: NSPoint(x: 20, y: 90))
+    view.endSelection(at: NSPoint(x: 5, y: 90))
+    #expect(view.selectedRect == NSRect(x: 5, y: 10, width: 155, height: 160))
+  }
+
+  @Test("Edge resizing respects the selection bounds and minimum size")
+  func resizeSelectionEdgeLimits() {
+    let view = ScreenshotSelectionView(
+      frame: NSRect(x: 0, y: 0, width: 100, height: 80), scale: 2, pinImmediately: false
+    )
+    view.beginSelection(at: NSPoint(x: 20, y: 20))
+    view.endSelection(at: NSPoint(x: 80, y: 60))
+
+    view.beginSelection(at: NSPoint(x: 50, y: 60))
+    view.endSelection(at: NSPoint(x: 50, y: 100))
+    #expect(view.selectedRect == NSRect(x: 20, y: 20, width: 60, height: 60))
+
+    view.beginSelection(at: NSPoint(x: 50, y: 20))
+    view.endSelection(at: NSPoint(x: 50, y: 77))
+    #expect(view.selectedRect?.height == 3)
+  }
+
   @Test("Pointer nudges use whole screen points and stay on the display")
   func nudgePointer() throws {
     let view = ScreenshotSelectionView(

@@ -1309,14 +1309,14 @@ struct ScreenshotAnnotationTests {
   @Test("Toolbar items keep their saved order within each row and skip switched-off items")
   func toolbarItemOrder() throws {
     typealias Item = ScreenshotToolbarItem
-    #expect(Item.items(in: .output, order: [], disabled: []) == [.longScreenshot, .recognizeText, .save, .copy, .pin, .cancel])
+    #expect(Item.items(in: .output, order: [], disabled: []) == [.copy, .save, .pin, .recognizeText, .longScreenshot, .cancel])
     let saved = ["pin", "copy", "longScreenshot", "recognizeText", "save", "cancel"]
     #expect(Item.items(in: .output, order: saved, disabled: []).map(\.rawValue) == saved)
     #expect(Array(Item.items(in: .output, order: ["copy", "undo", "bogus"], disabled: ["save"]).prefix(2)) == [.copy, .longScreenshot])
     #expect(!Item.items(in: .output, order: [], disabled: ["save"]).contains(.save))
     #expect(Item.items(in: .history, order: [], disabled: ["undo", "redo"]).isEmpty)
-    let moved = try #require(AnnotationToolSettings.reorderedItems(.copy, translation: -10000, order: []))
-    #expect(Item.items(in: .output, order: moved, disabled: []).first == .copy)
+    let moved = try #require(AnnotationToolSettings.reorderedItems(.cancel, translation: -10000, order: []))
+    #expect(Item.items(in: .output, order: moved, disabled: []).first == .cancel)
     #expect(Item.items(in: .history, order: moved, disabled: []) == [.undo, .redo])
     #expect(AnnotationToolSettings.reorderedItems(.copy, translation: 5, order: []) == nil)
 
@@ -1402,7 +1402,7 @@ struct ScreenshotAnnotationTests {
   func toolbarReorderDistances() throws {
     let pitch = AnnotationToolSettings.rowHeight
     let moved = try #require(AnnotationToolSettings.reorderedItems(.save, translation: -2 * pitch, order: []))
-    #expect(ScreenshotToolbarItem.items(in: .output, order: moved, disabled: []) == [.save, .longScreenshot, .recognizeText, .copy, .pin, .cancel])
+    #expect(ScreenshotToolbarItem.items(in: .output, order: moved, disabled: []) == [.save, .copy, .pin, .recognizeText, .longScreenshot, .cancel])
     let style = try #require(AnnotationToolSettings.reorderedItems(.size, translation: -2 * pitch, order: []))
     #expect(ScreenshotToolbarItem.items(in: .style, order: style, disabled: []).first == .size)
     #expect(AnnotationToolSettings.reorderedItems(.size, translation: .nan, order: []) == nil)

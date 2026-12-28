@@ -34,6 +34,11 @@ final class ScreenshotSelectionView: NSView {
     case new(NSPoint)
     case move(NSPoint, NSRect)
     case resize(NSPoint)
+    case resizeEdge(NSRect, Edge)
+  }
+
+  private enum Edge: CaseIterable {
+    case top, right, bottom, left
   }
 
   private let scale: CGFloat
@@ -86,6 +91,10 @@ final class ScreenshotSelectionView: NSView {
       for corner in Self.corners(of: selectedRect) {
         addCursorRect(NSRect(x: corner.x - 6, y: corner.y - 6, width: 12, height: 12), cursor: .crosshair)
       }
+      addCursorRect(Self.edgeHandleRect(of: selectedRect, edge: .top), cursor: .resizeUpDown)
+      addCursorRect(Self.edgeHandleRect(of: selectedRect, edge: .right), cursor: .resizeLeftRight)
+      addCursorRect(Self.edgeHandleRect(of: selectedRect, edge: .bottom), cursor: .resizeUpDown)
+      addCursorRect(Self.edgeHandleRect(of: selectedRect, edge: .left), cursor: .resizeLeftRight)
     }
     if let toolbar = (window as? ScreenshotSelectionWindow)?.annotationToolbar, !toolbar.isHidden {
       addCursorRect(toolbar.frame, cursor: .arrow)
@@ -334,6 +343,11 @@ final class ScreenshotSelectionView: NSView {
         updateControls()
         return
       }
+      for edge in Edge.allCases where Self.edgeHandleRect(of: selectedRect, edge: edge).contains(point) {
+        drag = .resizeEdge(selectedRect, edge)
+        updateControls()
+        return
+      }
       if selectedRect.contains(point) {
         drag = .move(point, selectedRect)
         updateControls()
@@ -352,6 +366,8 @@ final class ScreenshotSelectionView: NSView {
     switch drag {
     case .new(let start), .resize(let start):
       selectedRect = Self.rectangle(from: start, to: point, bounds: bounds)
+    case .resizeEdge(let original, let edge):
+      selectedRect = Self.resized(original, along: edge, to: point, bounds: bounds)
     case .move(let start, let rectangle):
       selectedRect = Self.translated(rectangle, dx: point.x - start.x, dy: point.y - start.y, bounds: bounds)
     }
@@ -576,6 +592,45 @@ final class ScreenshotSelectionView: NSView {
      NSPoint(x: rect.maxX, y: rect.minY), NSPoint(x: rect.maxX, y: rect.maxY)]
   }
 
+  private static func edgeCenters(of rect: NSRect) -> [NSPoint] {
+    [NSPoint(x: rect.midX, y: rect.minY), NSPoint(x: rect.maxX, y: rect.midY),
+     NSPoint(x: rect.midX, y: rect.maxY), NSPoint(x: rect.minX, y: rect.midY)]
+  }
+
+  private static func edgeHandleRect(of rect: NSRect, edge: Edge) -> NSRect {
+    let size: CGFloat = 12
+    return switch edge {
+    case .top:
+      NSRect(x: rect.midX - size / 2, y: rect.maxY - size / 2, width: size, height: size)
+    case .right:
+      NSRect(x: rect.maxX - size / 2, y: rect.midY - size / 2, width: size, height: size)
+    case .bottom:
+      NSRect(x: rect.midX - size / 2, y: rect.minY - size / 2, width: size, height: size)
+    case .left:
+      NSRect(x: rect.minX - size / 2, y: rect.midY - size / 2, width: size, height: size)
+    }
+  }
+
+  private static func resized(_ rect: NSRect, along edge: Edge, to point: NSPoint, bounds: NSRect) -> NSRect {
+    let minimum: CGFloat = 3
+    let x = min(max(point.x, bounds.minX), bounds.maxX)
+    let y = min(max(point.y, bounds.minY), bounds.maxY)
+    switch edge {
+    case .top:
+      let maxY = max(rect.minY + minimum, y)
+      return NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: maxY - rect.minY)
+    case .right:
+      let maxX = max(rect.minX + minimum, x)
+      return NSRect(x: rect.minX, y: rect.minY, width: maxX - rect.minX, height: rect.height)
+    case .bottom:
+      let minY = min(rect.maxY - minimum, y)
+      return NSRect(x: rect.minX, y: minY, width: rect.width, height: rect.maxY - minY)
+    case .left:
+      let minX = min(rect.maxX - minimum, x)
+      return NSRect(x: minX, y: rect.minY, width: rect.maxX - minX, height: rect.height)
+    }
+  }
+
   static func rectangle(from start: NSPoint, to end: NSPoint, bounds: NSRect) -> NSRect {
     let startPoint = NSPoint(
       x: max(bounds.minX, min(start.x, bounds.maxX)), y: max(bounds.minY, min(start.y, bounds.maxY))
@@ -736,9 +791,9 @@ final class ScreenshotSelectionView: NSView {
       border.lineWidth = 2
       border.stroke()
       if selectedRect != nil, selectedWindows.isEmpty, drag == nil, !isScrolling {
-        for corner in Self.corners(of: rectangle) {
+        for point in Self.corners(of: rectangle) + Self.edgeCenters(of: rectangle) {
           NSColor.white.setFill()
-          let handle = NSBezierPath(ovalIn: NSRect(x: corner.x - 3, y: corner.y - 3, width: 6, height: 6))
+          let handle = NSBezierPath(ovalIn: NSRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
           handle.fill()
           handle.stroke()
         }
