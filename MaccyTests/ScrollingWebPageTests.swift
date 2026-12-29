@@ -128,8 +128,9 @@ struct ScrollingWebPageTests {
       try #require(panel.isAutoScrolling)
       try await waitUntil { !panel.isAutoScrolling }
       #expect(steps == stepsBeforeGap)
-      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-      #expect(panel.contentView?.layer?.borderWidth == 1)
+      #expect(panel.displayedHintKey == "ScreenshotLongAutoUncertain")
+      #expect(panel.hasGap && panel.canCopyConfirmedPortion)
+      #expect(panel.contentView?.layer?.borderWidth == 0)
     }
     // Returning to an actually captured position restores the saved anchor.
     _ = try await web.evaluateJavaScript("scrollTo(0, \(initialOffset))")

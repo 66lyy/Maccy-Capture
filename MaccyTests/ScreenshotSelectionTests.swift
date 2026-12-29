@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Defaults
 import QuartzCore
 import Testing
@@ -7,7 +8,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct ScreenshotSelectionTests {
-  @Test("Automatic steps wait for confirmed and settled movement and stop at a stationary edge")
+  @Test("Automatic steps wait for settled movement and report a lack of visual progress")
   func automaticScrollPacing() {
     let target = ScreenshotElementDetection.Window(pid: 1, frame: .zero, id: 12)
     var scroll = ScrollingScreenshotAutoScroll(.up, target: target)
@@ -23,11 +24,11 @@ struct ScreenshotSelectionTests {
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(499)) == .wait)
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(500)) == .step)
     #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1499)) == .wait)
-    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1500)) == .reachedEnd)
+    #expect(scroll.advance(after: .unchanged, now: start + .milliseconds(1500)) == .noProgress)
     var stationary = ScrollingScreenshotAutoScroll(.down, target: target)
     #expect(stationary.advance(after: .appended, now: start) == .step)
     #expect(stationary.advance(after: .unchanged, now: start + .seconds(1)) == .wait)
-    #expect(stationary.advance(after: .unchanged, now: start + .seconds(3)) == .noMotion)
+    #expect(stationary.advance(after: .unchanged, now: start + .seconds(3)) == .noProgress)
     for result: ScrollingScreenshotStitcher.AppendResult in [.invalid, .capped] {
       #expect(scroll.advance(after: result, now: start + .seconds(2)) == .stop)
     }
@@ -61,7 +62,7 @@ struct ScreenshotSelectionTests {
     #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(1880)) == .step)
     #expect(recovered.advance(after: .unmatched, isTracking: false, now: start + .milliseconds(2000)) == .wait)
     #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(2250)) == .wait)
-    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(2880)) == .reachedEnd)
+    #expect(recovered.advance(after: .unchanged, now: start + .milliseconds(2880)) == .noProgress)
   }
 
   @Test("Scroll speed enforces a step interval even when frames settle immediately",
@@ -198,7 +199,7 @@ struct ScreenshotSelectionTests {
       bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
     defer { panel.close() }
     for hint in ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoTargetChanged",
-                 "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoNoMotion"] {
+                 "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoNoProgress"] {
       panel.setAutoScrolling(false, hintKey: hint)
       panel.updateHint(capped: false, warning: .lostTrack)
       #expect(panel.displayedHintKey == hint)
@@ -249,40 +250,46 @@ struct ScreenshotSelectionTests {
     panel.onFinish = { _ in copies += 1 }
     panel.update(image, width: image.width, height: image.height, capped: false)
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-    let start = ContinuousClock.now
-    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: start)
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
     panel.update(image, width: image.width, height: image.height, capped: false)
     #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
     #expect(panel.contentView?.layer?.borderWidth == 0)
     #expect(panel.performKeyEquivalent(with: copy))
     #expect(copies == 0)
-    for milliseconds in stride(from: 50, through: 950, by: 50) {
-      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched,
-                       now: start + .milliseconds(milliseconds))
-      #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive", "frame at \(milliseconds) ms")
-      #expect(panel.contentView?.layer?.borderWidth == 0, "frame at \(milliseconds) ms")
+    for frame in 1...20 {
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
+      #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive", "frame \(frame)")
+      #expect(panel.contentView?.layer?.borderWidth == 0, "frame \(frame)")
     }
-    panel.updateHint(capped: false, warning: .normal, isTracking: true, appendResult: .reanchored,
-                     now: start + .milliseconds(950))
+    panel.updateHint(capped: false, warning: .normal, isTracking: true, appendResult: .reanchored)
     #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
     #expect(panel.contentView?.layer?.borderWidth == 0)
     #expect(panel.performKeyEquivalent(with: copy))
     #expect(copies == 1)
   }
 
-  @Test("Reaching the scroll edge clears a pending gap and keeps output enabled")
+  @Test("A scrollbar endpoint preserves a real gap until the captured area is found again")
   func automaticScrollReachedEnd() throws {
     let panel = ScrollingScreenshotPanel(beside: .zero,
       bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
     defer { panel.close() }
     let image = try colorPickerImage()
     let copy = try colorKey(.keyDown, "c", 8, .command)
+    let enter = try colorKey(.keyDown, "\r", 36)
     var copies = 0
     panel.onFinish = { _ in copies += 1 }
     panel.update(image, width: image.width, height: image.height, capped: false)
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
     panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
     #expect(panel.hasGap)
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoReachedEnd")
+    #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoEdgeUncertain")
+    #expect(panel.canCopyConfirmedPortion && panel.contentView?.layer?.borderWidth == 0)
+    #expect(panel.performKeyEquivalent(with: copy))
+    #expect(panel.performKeyEquivalent(with: enter))
+    #expect(copies == 0)
+    panel.updateHint(capped: false, warning: .normal, isTracking: true, appendResult: .reanchored)
+    #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongHint")
     panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoReachedEnd")
     #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoReachedEnd")
     #expect(panel.contentView?.layer?.borderWidth == 0)
@@ -311,44 +318,36 @@ struct ScreenshotSelectionTests {
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
     let capturedInitialFrame = { stitcher.append(rgba: frame(0), awaitingScrollSettlement: true) }()
     try #require(capturedInitialFrame)
-    let start = ContinuousClock.now
     for step in 1...14 {
       let offset = step * 8
       let capturedFrame = { stitcher.append(rgba: frame(offset), awaitingScrollSettlement: true) }()
       try #require(capturedFrame, "frame \(step)")
       #expect(stitcher.appendResult == .appended && stitcher.isTracking, "frame \(step)")
       panel.updateHint(capped: false, warning: .normal, isTracking: stitcher.isTracking,
-                       appendResult: stitcher.appendResult, now: start + .milliseconds(step * 50))
+                       appendResult: stitcher.appendResult)
       #expect(!panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive", "frame \(step)")
       #expect(panel.contentView?.layer?.borderWidth == 0, "frame \(step)")
       #expect(stitcher.height == frameHeight + offset, "frame \(step)")
     }
   }
 
-  @Test("An unresolved automatic gap warns at the recovery deadline and stays visible on retry")
-  func automaticScrollPersistentGap() {
+  @Test("Unmatched frames stay calm until the controller pauses automatic capture")
+  func automaticScrollPersistentGap() throws {
     let panel = ScrollingScreenshotPanel(beside: .zero,
       bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
     defer { panel.close() }
+    let image = try colorPickerImage()
+    panel.update(image, width: image.width, height: image.height, capped: false)
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-    let start = ContinuousClock.now
-    let deadline = start + ScrollingScreenshotStitcher.recoveryTimeout
-    for milliseconds in stride(from: 0, through: 950, by: 50) {
-      let instant = start + .milliseconds(milliseconds)
-      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: instant)
+    for _ in 0..<25 {
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
       #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoActive")
+      #expect(!panel.canCopyConfirmedPortion && panel.contentView?.layer?.borderWidth == 0)
     }
-    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched,
-                     now: deadline - .milliseconds(1))
-    #expect(panel.displayedHintKey == "ScreenshotLongAutoActive")
-    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: deadline)
-    #expect(panel.isAutoScrolling && panel.displayedHintKey == "ScreenshotLongLostTrack")
-    #expect(panel.contentView?.layer?.borderWidth == 1)
-    panel.setAutoScrolling(false, hintKey: "ScreenshotLongLostTrack")
-    panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched,
-                     now: start + ScrollingScreenshotStitcher.recoveryTimeout)
-    #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongLostTrack")
+    #expect(panel.isAutoScrolling && panel.displayedHintKey == "ScreenshotLongAutoActive")
+    panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoUncertain")
+    #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongAutoUncertain")
+    #expect(panel.canCopyConfirmedPortion && panel.contentView?.layer?.borderWidth == 0)
   }
 
   @Test("Invalid frames and manual stops reveal a pending automatic gap immediately", arguments: [false, true])
@@ -357,15 +356,72 @@ struct ScreenshotSelectionTests {
       bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0)
     defer { panel.close() }
     panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive")
-    let start = ContinuousClock.now
-    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched, now: start)
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
     if manual {
       panel.setAutoScrolling(false, hintKey: "ScreenshotLongAutoStopped")
     } else {
-      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .invalid,
-                       now: start + .milliseconds(1))
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .invalid)
     }
     #expect(panel.hasGap && panel.displayedHintKey == "ScreenshotLongLostTrack")
+  }
+
+  @Test("An unresolved gap exposes only explicit partial copy and recovery restores normal output",
+        arguments: ["ScreenshotLongAutoUncertain", "ScreenshotLongAutoEdgeUncertain", "ScreenshotLongLostTrack"])
+  func copyConfirmedPortionAfterGap(hint: String) throws {
+    let panel = ScrollingScreenshotPanel(beside: .zero,
+      bounds: NSRect(x: 0, y: 0, width: 1000, height: 800), level: 0,
+      activityMonitor: ScrollingScreenshotActivityMonitor(pointerLocation: { .zero }))
+    defer { panel.close() }
+    let content = try #require(panel.contentView)
+    func button(_ key: String) -> NSButton? {
+      scrollingButton(key, in: panel)
+    }
+    let fullCopy = try #require(button("ScreenshotLongCopy"))
+    var fullOutputs: [Bool] = []
+    var partialCopies = 0
+    panel.onFinish = { fullOutputs.append($0) }
+    panel.onCopyConfirmedPortion = { partialCopies += 1 }
+    let automatic = hint != "ScreenshotLongLostTrack"
+    if automatic { panel.setAutoScrolling(true, hintKey: "ScreenshotLongAutoActive") }
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
+    #expect(!panel.canCopyConfirmedPortion)
+    let image = try colorPickerImage()
+    panel.update(image, width: image.width, height: image.height, capped: false)
+    if automatic {
+      #expect(!panel.canCopyConfirmedPortion && button("ScreenshotLongCopyConfirmedPortion") == nil)
+      panel.setAutoScrolling(false, hintKey: hint)
+      panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
+    }
+    let partial = try #require(button("ScreenshotLongCopyConfirmedPortion"))
+    let help = PinnedScreenshotWindow.localized("ScreenshotLongCopyConfirmedPortionHelp")
+    #expect(panel.hasGap && panel.canCopyConfirmedPortion && panel.displayedHintKey == hint)
+    #expect(content.layer?.borderWidth == (automatic ? 0 : 1))
+    #expect(partial.isEnabled && partial.accessibilityLabel() == partial.title)
+    #expect(partial.toolTip == help && partial.accessibilityHelp() == help)
+    #expect(button("ScreenshotLongCopy") == nil && button("ScreenshotLongEdit")?.isEnabled == false)
+    #expect(button("ScreenshotLongPin")?.isEnabled == false)
+    let copyKey = try colorKey(.keyDown, "c", 8, .command)
+    let enterKey = try colorKey(.keyDown, "\r", 36)
+    let pinKey = try colorKey(.keyDown, "p", 35)
+    for key in [copyKey, enterKey, pinKey] { #expect(panel.performKeyEquivalent(with: key)) }
+    fullCopy.performClick(nil)
+    #expect(fullOutputs.isEmpty && partialCopies == 0)
+    partial.performClick(nil)
+    #expect(fullOutputs.isEmpty && partialCopies == 1)
+
+    panel.updateHint(capped: false, warning: .normal, isTracking: true, appendResult: .reanchored)
+    #expect(!panel.hasGap && !panel.canCopyConfirmedPortion && panel.displayedHintKey == "ScreenshotLongHint")
+    #expect(button("ScreenshotLongCopy") === fullCopy && fullCopy.isEnabled)
+    #expect(button("ScreenshotLongCopyConfirmedPortion") == nil)
+    partial.performClick(nil)
+    #expect(panel.performKeyEquivalent(with: copyKey))
+    #expect(fullOutputs == [false] && partialCopies == 1)
+
+    panel.updateHint(capped: false, warning: .lostTrack, isTracking: false, appendResult: .unmatched)
+    panel.setFinishing(true)
+    #expect(!panel.canCopyConfirmedPortion && !partial.isEnabled)
+    partial.performClick(nil)
+    #expect(fullOutputs == [false] && partialCopies == 1)
   }
 
   @Test("Automatic capture shows both speed and loss warnings until tracking is confirmed")
@@ -492,6 +548,93 @@ struct ScreenshotSelectionTests {
   enum AutoScrollContent: CaseIterable, Sendable {
     case plain, hoverCard, settling, animatedPulse, speedSwitch, animation, transientCapture, missing, gap, immediateFinish
     case transientFinish, persistentFinish, movingFinish, delayedFinish, delayedFirstMotion
+    case startsAtEdge, reachesEdge, stationaryWithoutPosition, oppositeEdge, disconnectedAtEdge, disconnectedWithoutPosition
+
+    var expectedBoundaryHint: String? {
+      switch self {
+      case .startsAtEdge, .reachesEdge: "ScreenshotLongAutoReachedEnd"
+      case .stationaryWithoutPosition, .oppositeEdge: "ScreenshotLongAutoNoProgress"
+      case .disconnectedAtEdge: "ScreenshotLongAutoEdgeUncertain"
+      case .disconnectedWithoutPosition: "ScreenshotLongAutoUncertain"
+      default: nil
+      }
+    }
+
+    var copiesConfirmedPortion: Bool { self == .disconnectedAtEdge || self == .disconnectedWithoutPosition }
+  }
+
+  enum ProbeInterruption: CaseIterable, Sendable { case stop, restart, replaceTarget, cancelSelection }
+
+  @Test("An outstanding scroll position read cannot post to a stopped, restarted, replaced, or cancelled target",
+        arguments: ProbeInterruption.allCases)
+  func automaticScrollInterruptedPositionRead(_ interruption: ProbeInterruption) async throws {
+    typealias Position = ScreenshotElementDetection.ScrollPosition
+    let display = Self.displays[1]
+    let target = ScreenshotElementDetection.Window(pid: 42, frame: display.captureFrame, id: 17)
+    let image = try colorPickerImage()
+    var current = target
+    var pending: CheckedContinuation<Position?, Never>?
+    var answered = false
+    var queries = 0, captures = 0, steps = 0
+
+    func waitFor(_ condition: () -> Bool) async throws {
+      let deadline = ContinuousClock.now + .seconds(3)
+      while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+      try #require(condition())
+    }
+
+    let monitor = ScrollingScreenshotActivityMonitor(addLocal: { _ in nil }, addGlobal: { _ in nil },
+      installClickStop: { _ in {} }, pointerLocation: { .zero })
+    let controller = ScreenshotSelectionController(displays: { [display] }, presentWindow: { _, _ in },
+      captureRegion: { _, _, _ in
+        captures += 1
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+      },
+      freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
+      missingAutoScrollPermission: { nil }, scrollWindowAt: { _ in current }, scrollPositionAt: { _, window in
+        #expect(window == target)
+        queries += 1
+        if queries == 1 {
+          let position = await withCheckedContinuation { pending = $0 }
+          answered = true
+          return position
+        }
+        return Position(value: 0, minimum: 0, maximum: 1)
+      }, postScroll: { _, _, _ in steps += 1; return true })
+    defer { pending?.resume(returning: nil); controller.cancel() }
+    let selection = Task { try await controller.select(pinImmediately: false) }
+    try await waitForSelection(controller)
+    let window = try #require(controller.windows.first)
+    window.selectionView.beginSelection(at: NSPoint(x: 20, y: 20))
+    window.selectionView.endSelection(at: NSPoint(x: 80, y: 80))
+    window.onLongScreenshot?()
+    let panel = try #require(window.scrollingPanel)
+    try await waitFor { panel.image != nil }
+    panel.onAutoScroll?(.down)
+    try await waitFor { pending != nil }
+    let firstRead = try #require(pending)
+    pending = nil
+    let capturesAtRead = captures
+    switch interruption {
+    case .stop: panel.onStopAutoScroll?()
+    case .restart:
+      panel.onStopAutoScroll?()
+      panel.onAutoScroll?(.up)
+    case .replaceTarget: current.id = 19
+    case .cancelSelection: controller.cancel()
+    }
+    firstRead.resume(returning: Position(value: 0.5, minimum: 0, maximum: 1))
+    try await waitFor { answered && (interruption == .cancelSelection || (!panel.isAutoScrolling && captures > capturesAtRead)) }
+    #expect(steps == 0 && queries == (interruption == .restart ? 2 : 1))
+    switch interruption {
+    case .stop: #expect(panel.displayedHintKey == "ScreenshotLongAutoStopped")
+    case .restart: #expect(panel.displayedHintKey == "ScreenshotLongAutoReachedEnd")
+    case .replaceTarget: #expect(panel.displayedHintKey == "ScreenshotLongAutoTargetChanged")
+    case .cancelSelection: #expect(!controller.isSelecting)
+    }
+    controller.cancel()
+    let result = try await selection.value
+    #expect(result == nil)
   }
 
   @MainActor
@@ -530,6 +673,7 @@ struct ScreenshotSelectionTests {
     var hoverFrameCaptured = false
     weak var activePanel: ScrollingScreenshotPanel?
     var hintsDuringAutomaticCaptures: [String] = []
+    var positionLookups: [Int] = []
     func frame(at offset: Int, phase: Int = 0) -> [UInt8] {
       var bytes = Array(page[(offset * width * 4)..<((offset + height) * width * 4)])
       if phase > 0 {
@@ -585,6 +729,8 @@ struct ScreenshotSelectionTests {
           throw ScreenshotCaptureSession.Failure.captureFailed
         case (.gap, true) where steps == 3 && !animation.advance:
           pixels = frame(at: up ? 40 : 300)
+        case (_, true) where content.copiesConfirmedPortion && steps >= 2:
+          pixels = frame(at: up ? 40 : 300)
         case (.animatedPulse, true) where lastPulse.map({ $0.duration(to: .now) < .milliseconds(150) }) == true:
           capturesDuringMotion += 1
           pixels = frame(at: offset, phase: capturesDuringMotion)
@@ -611,14 +757,28 @@ struct ScreenshotSelectionTests {
         return NSImage(cgImage: image, size: NSSize(width: width, height: height))
       }, freezeDisplays: { _ in [] }, listWindows: { [target] }, makeScrollMonitor: { monitor },
       missingAutoScrollPermission: { missing }, requestAutoScrollPermission: { requests.append($0) },
-      scrollWindowAt: { _ in target },
+      scrollWindowAt: { _ in target }, scrollPositionAt: { point, window in
+        guard content.expectedBoundaryHint != nil else { return nil }
+        #expect(point == CGPoint(x: -750, y: 550) && window == target)
+        positionLookups.append(steps)
+        let end: Double = up ? 0 : 1
+        switch content {
+        case .startsAtEdge: return .init(value: end, minimum: 0, maximum: 1)
+        case .reachesEdge, .disconnectedAtEdge:
+          return .init(value: steps < 2 ? 0.5 : end, minimum: 0, maximum: 1)
+        case .oppositeEdge: return .init(value: 1 - end, minimum: 0, maximum: 1)
+        default: return nil
+        }
+      },
       postScroll: { window, point, delta in
         #expect(window == target)
         #expect(point == CGPoint(x: -750, y: 550))
         #expect(delta == (up ? 5 : -5))
         steps += 1
         lastPulse = .now
-        offset += content == .speedSwitch ? -Int(delta) : up ? -4 : 4
+        if content.expectedBoundaryHint == nil || (steps == 1 && content != .stationaryWithoutPosition) {
+          offset += content == .speedSwitch ? -Int(delta) : up ? -4 : 4
+        }
         return true
       })
     defer { controller.cancel() }
@@ -645,13 +805,36 @@ struct ScreenshotSelectionTests {
     animation.canStop = true
     panel.onAutoScroll?(up ? .up : .down)
     #expect(panel.isAutoScrolling && window.ignoresMouseEvents && panel.ignoresMouseEvents && steps == 0)
-    if content == .animation {
+    if let expectedHint = content.expectedBoundaryHint {
+      for _ in 0..<500 where panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
+      try #require(!panel.isAutoScrolling && panel.displayedHintKey == expectedHint)
+      let expectedSteps = switch content {
+      case .startsAtEdge: 0
+      case .stationaryWithoutPosition: 1
+      default: 2
+      }
+      #expect(steps == expectedSteps)
+      #expect(positionLookups.first == 0 && positionLookups.last == steps)
+      #expect(panel.hasGap == content.copiesConfirmedPortion && panel.canCopyConfirmedPortion == content.copiesConfirmedPortion)
+      #expect(panel.contentView?.layer?.borderWidth == 0)
+      #expect(!hintsDuringAutomaticCaptures.contains("ScreenshotLongLostTrack"))
+      if content.copiesConfirmedPortion {
+        panel.onEdit?()
+        panel.onFinish?(true)
+        let copy = try colorKey(.keyDown, "c", 8, .command)
+        #expect(panel.performKeyEquivalent(with: copy))
+        #expect(controller.isSelecting && !panel.isFinishing && panel.edit == nil)
+      } else {
+        panel.onCopyConfirmedPortion?()
+        #expect(controller.isSelecting && !panel.isFinishing)
+      }
+    } else if content == .animation {
       for _ in 0..<200 where animation.firstFrameCaptures < 2 { try await Task.sleep(for: .milliseconds(10)) }
       try #require(animation.firstFrameCaptures >= 2 && steps == 1)
       #expect(panel.isAutoScrolling)
       animation.advance = true
       var hintsDuringRecovery: [String] = []
-      for _ in 0..<120 where panel.isAutoScrolling {
+      for _ in 0..<300 where panel.isAutoScrolling {
         try await Task.sleep(for: .milliseconds(10))
         if panel.isAutoScrolling {
           hintsDuringRecovery.append(panel.displayedHintKey)
@@ -662,15 +845,14 @@ struct ScreenshotSelectionTests {
       #expect(!hintsDuringRecovery.isEmpty)
       #expect(hintsDuringRecovery.allSatisfy { $0 == "ScreenshotLongAutoActive" })
       #expect(!panel.isAutoScrolling)
-      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-      #expect(panel.contentView?.layer?.borderWidth == 1)
+      #expect(panel.displayedHintKey == "ScreenshotLongAutoUncertain")
+      #expect(panel.contentView?.layer?.borderWidth == 0)
       #expect(steps == 1)
-      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
-      #expect(panel.contentView?.layer?.borderWidth == 1)
+      #expect(panel.canCopyConfirmedPortion)
     } else if content == .missing || content == .gap {
       for _ in 0..<500 where panel.isAutoScrolling { try await Task.sleep(for: .milliseconds(10)) }
       try #require(steps == 3 && !panel.isAutoScrolling && panel.hasGap)
-      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+      #expect(panel.displayedHintKey == (content == .missing ? "ScreenshotLongLostTrack" : "ScreenshotLongAutoUncertain"))
       panel.onEdit?()
       panel.onFinish?(up)
       try await Task.sleep(for: .milliseconds(100))
@@ -740,14 +922,20 @@ struct ScreenshotSelectionTests {
     }
     #expect(steps == stopped)
     if content == .animation {
-      #expect(panel.displayedHintKey == "ScreenshotLongLostTrack")
+      #expect(panel.displayedHintKey == "ScreenshotLongAutoUncertain")
       panel.onFinish?(false)
       try #require(controller.isSelecting && panel.hasGap)
       animation.advance = false
       for _ in 0..<150 where panel.hasGap { try await Task.sleep(for: .milliseconds(10)) }
       try #require(!panel.hasGap)
     }
-    panel.onFinish?(false)
+    if content.copiesConfirmedPortion {
+      let button = try #require(scrollingButton("ScreenshotLongCopyConfirmedPortion", in: panel))
+      try #require(button.isEnabled)
+      button.performClick(nil)
+    } else {
+      panel.onFinish?(false)
+    }
     if retry {
       try #require(steps == 2 && panel.isFinishing)
       panel.onEdit?()
@@ -768,6 +956,7 @@ struct ScreenshotSelectionTests {
     try #require(!controller.isSelecting)
     if content == .transientFinish || content == .delayedFinish { #expect(animation.transitionCaptures == 1) }
     let result = try await selection.value
+    #expect(result?.pinToScreen == false)
     let data = try #require(result?.renderedData)
     let png = try #require(NSBitmapImageRep(data: data))
     let lastCapturedOffset = content == .animation ? initialOffset : offset
@@ -783,6 +972,16 @@ struct ScreenshotSelectionTests {
       context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
     }
     #expect(actual == expected)
+  }
+
+  private func scrollingButton(_ key: String, in panel: ScrollingScreenshotPanel) -> NSButton? {
+    let title = PinnedScreenshotWindow.localized(key)
+    func find(in view: NSView) -> NSButton? {
+      guard !view.isHidden else { return nil }
+      if let button = view as? NSButton, button.target === panel, button.title == title { return button }
+      return view.subviews.lazy.compactMap { find(in: $0) }.first
+    }
+    return panel.contentView.flatMap { find(in: $0) }
   }
 
   @Test("An automatic loss refresh retains the lost-track stop reason until tracking recovers")
@@ -2622,5 +2821,72 @@ nonisolated private final class SelectionProbeWorker: @unchecked Sendable {
       return count == 1
     }
     if first { release.wait() }
+  }
+}
+
+extension ScreenshotSelectionTests {
+  @Test("Only an exact endpoint of a finite numeric scrollbar range is at the scroll boundary")
+  func accessibilityScrollRange() throws {
+    typealias Position = ScreenshotElementDetection.ScrollPosition
+    let first = try #require(Position(value: -2, minimum: -2, maximum: 8))
+    let last = try #require(Position(value: 8, minimum: -2, maximum: 8))
+    let interior = try #require(Position(value: 8.0.nextDown, minimum: -2, maximum: 8))
+    #expect(first.isAtTop && !first.isAtBottom)
+    #expect(last.isAtBottom && !last.isAtTop)
+    #expect(!interior.isAtBottom && !interior.isAtTop)
+    #expect(Position(attributes: [NSNumber(value: -2), NSNumber(value: -2), NSNumber(value: 8)]) == first)
+    #expect(Position(attributes: [NSNumber(value: true), NSNumber(value: 0), NSNumber(value: 1)]) == nil)
+    #expect(Position(attributes: ["0" as NSString, NSNumber(value: 0), NSNumber(value: 1)]) == nil)
+    #expect(Position(attributes: []) == nil)
+    let invalid: [(Double, Double, Double)] = [(.nan, 0, 1), (0, -.infinity, 1), (0, 0, .infinity),
+      (0, 0, 0), (0, 1, 0), (-1, 0, 1), (2, 0, 1)]
+    for (value, minimum, maximum) in invalid {
+      #expect(Position(value: value, minimum: minimum, maximum: maximum) == nil)
+    }
+  }
+
+  @Test("Scrollbar evidence must reach the same window through unambiguous scroll areas")
+  func accessibilityScrollAreas() {
+    let roles = [0: kAXCellRole, 1: kAXScrollAreaRole, 2: kAXGroupRole, 3: kAXScrollAreaRole, 4: kAXWindowRole]
+    func find(_ parents: [Int: Int], _ bars: [Int: Int], unreadable: Int? = nil) -> (bar: Int, window: Int)? {
+      ScreenshotElementDetection.scrollBarAndWindow(from: 0, role: { roles[$0] }, parent: { parents[$0] },
+        verticalBar: { id in
+          if id == unreadable { return .unreadable }
+          return bars[id].map { .value($0) } ?? .absent
+        }, equals: { $0 == $1 })
+    }
+    let single = find([0: 1, 1: 2, 2: 4], [1: 7])
+    #expect(single?.bar == 7 && single?.window == 4)
+    let nested = [0: 1, 1: 2, 2: 3, 3: 4]
+    #expect(find(nested, [1: 7, 3: 7])?.bar == 7)
+    #expect(find(nested, [1: 7, 3: 8]) == nil)
+    #expect(find(nested, [3: 8]) == nil)
+    #expect(find([0: 2, 2: 4], [:]) == nil)
+    #expect(find([0: 2, 2: 4], [2: 7])?.bar == 7)
+    #expect(find(nested, [1: 7, 2: 8, 3: 7]) == nil)
+    #expect(find(nested, [1: 7, 3: 7], unreadable: 2) == nil)
+    #expect(find([0: 1, 1: 2, 2: 1], [1: 7]) == nil)
+    #expect(find([0: 1, 1: 5, 5: 4], [1: 7]) == nil)
+  }
+
+  @Test("A scrollbar can report an endpoint only for the visible, uniquely matched target window")
+  func accessibilityScrollWindowIdentity() {
+    typealias Window = ScreenshotElementDetection.Window
+    let frame = CGRect(x: -600, y: 80, width: 250, height: 180)
+    let center = CGPoint(x: frame.midX, y: frame.midY)
+    let target = Window(pid: 20, frame: frame, id: 31)
+    let duplicate = Window(pid: target.pid, frame: frame, id: 32)
+    let foreign = Window(pid: 21, frame: frame, id: 33)
+    let overlapping = Window(pid: target.pid, frame: frame.offsetBy(dx: 10, dy: 0), id: 34)
+    func matches(_ windows: [Window], axFrame: CGRect? = nil, at point: CGPoint? = nil) -> Bool {
+      ScreenshotElementDetection.matchesScrollWindow(target, at: point ?? center, axFrame: axFrame ?? frame, among: windows)
+    }
+    #expect(matches([target, foreign]))
+    #expect(!matches([target, duplicate]))
+    #expect(!matches([foreign, target]))
+    #expect(!matches([overlapping, target]))
+    #expect(!matches([duplicate]))
+    #expect(!matches([target], axFrame: frame.offsetBy(dx: 10, dy: 0)))
+    #expect(!matches([target], at: .zero))
   }
 }

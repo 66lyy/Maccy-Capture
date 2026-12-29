@@ -6,6 +6,7 @@
 "ScreenshotLongSpeedFast" = "快速";
 "ScreenshotLongStatusReady" = "就緒";
 "ScreenshotLongStatusCapturing" = "正在擷取";
+"ScreenshotLongStatusPaused" = "已暫停";
 "ScreenshotLongStatusAttention" = "請查看提示";
 "PinnedFitToScreen" = "符合螢幕";
 "PinnedActualSize" = "原始大小（100%）";
@@ -14,10 +15,12 @@
 "ScreenshotLongDown" = "向下";
 "ScreenshotLongEdit" = "編輯";
 "ScreenshotLongCopy" = "複製";
+"ScreenshotLongCopyConfirmedPortion" = "僅複製已拼接部分";
+"ScreenshotLongCopyConfirmedPortionHelp" = "複製已拼接的部分並結束此次截圖。";
 "ScreenshotLongPin" = "釘選";
 "ScreenshotLongEditHint" = "拖曳控制點裁切，在圖片上塗抹打馬賽克。";
 "ScreenshotLongSlowScroll" = "太快了，請慢一點";
-"ScreenshotLongLostTrack" = "畫面未接上，已暫停輸出。請往回捲到已擷取的區域。";
+"ScreenshotLongLostTrack" = "畫面未接上。請往回捲到已擷取的區域繼續拼接。";
 "ScreenshotLongFinishing" = "正在確認最後一幀…";
 "ScreenshotLongFinishRetry" = "無法確認最後一幀，請停止捲動後再試一次。";
 "ScreenshotLongAutoUp" = "自動向上";
@@ -25,8 +28,10 @@
 "ScreenshotLongAutoActive" = "正在自動捲動，點一下螢幕任意位置即可停止。";
 "ScreenshotLongAutoStopped" = "自動捲動已停止，可繼續手動捲動或複製長圖。";
 "ScreenshotLongAutoPermission" = "開啟設定會結束此次截圖。在「輔助使用」中允許 Maccy Capture 後重試。";
-"ScreenshotLongAutoNoMotion" = "頁面未移動。請確認選取範圍中央可捲動，或改試另一方向。";
-"ScreenshotLongAutoReachedEnd" = "已到達捲動邊界，截圖已完成，可以輸出。";
+"ScreenshotLongAutoNoProgress" = "畫面沒有出現新內容，自動捲動已暫停。可手動繼續捲動，或複製目前的長截圖。";
+"ScreenshotLongAutoUncertain" = "自動捲動已暫停。可往回捲到已擷取的區域繼續拼接，或僅複製已拼接部分。";
+"ScreenshotLongAutoEdgeUncertain" = "捲軸已到邊界，最後一幀未能接上。可往回捲繼續拼接，或僅複製已拼接部分。";
+"ScreenshotLongAutoReachedEnd" = "捲軸已到邊界，可複製目前的長截圖。";
 "ScreenshotLongAutoClickUnavailable" = "無法監聽停止點擊。請檢查輔助使用權限，或改用手動捲動。";
 "ScreenshotLongAutoTarget" = "無法辨識選取範圍中央的視窗。請檢查選取範圍或手動捲動。";
 "ScreenshotLongAutoTargetChanged" = "目標視窗已切換或遭遮擋。請將原視窗移回選取範圍中央後再試。";

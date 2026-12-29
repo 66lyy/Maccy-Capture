@@ -650,6 +650,13 @@ struct ScreenshotCaptureTests {
       #expect(ScrollingScreenshotStitcher.removeTail(byteCount: 0, from: &chunks))
       #expect(chunks == initial)
     }
+    let original: [[UInt8]] = [[1, 2], [], [3, 4], []]
+    let tails: [[[UInt8]]] = [original, [[1, 2], [], [3]], [[1, 2], []], [[1]], []]
+    for (count, expected) in tails.enumerated() {
+      var chunks = original
+      #expect(ScrollingScreenshotStitcher.removeTail(byteCount: count, from: &chunks))
+      #expect(chunks == expected)
+    }
     var chunks: [[UInt8]] = [[1, 2], [], [3, 4, 5]]
     #expect(ScrollingScreenshotStitcher.removeTail(byteCount: 4, from: &chunks))
     #expect(chunks == [[1]])
@@ -2250,6 +2257,162 @@ struct ScreenshotCaptureTests {
     #expect({ stitcher.append(rgba: first) }())
     #expect({ !stitcher.append(rgba: shifted) }())
     #expect(stitcher.pixels == first)
+  }
+
+  private func scrollingLabeledGrid(width: Int, height: Int, labelRight: Int?, firstLabel: Int = 80) -> [UInt8] {
+    let digits = [[7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1],
+                  [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7]]
+    let ordinaryRow = (0..<width).flatMap { column -> [UInt8] in
+      let shade: UInt8 = column % 100 == 55 || column == 44 ? 228 : 255
+      return [shade, shade, shade, 255]
+    }
+    let rule = (0..<width).flatMap { _ -> [UInt8] in [228, 228, 228, 255] }
+    var page: [UInt8] = []
+    page.reserveCapacity(width * height * 4)
+    for row in 0..<height {
+      let phase = row % 20
+      page.append(contentsOf: phase == 19 ? rule : ordinaryRow)
+      guard let labelRight, (4..<14).contains(phase) else { continue }
+      let label = String(firstLabel + row / 20).utf8
+      for (index, byte) in label.enumerated() {
+        let bits = digits[Int(byte - 48)][(phase - 4) / 2]
+        let left = labelRight - (label.count - index) * 8
+        for bit in 0..<3 where bits & (4 >> bit) != 0 {
+          for column in (left + bit * 2)..<(left + bit * 2 + 2) {
+            let pixel = (row * width + column) * 4
+            for channel in 0..<3 { page[pixel + channel] = 35 }
+          }
+        }
+      }
+    }
+    return page
+  }
+
+  @Test("Small double-height raster labels align in either direction across repeated gridlines",
+        arguments: [false, true], [640, 1280])
+  func scrollingSmallRasterLabels(up: Bool, width: Int) {
+    let height = 240, stride = width * 4
+    let offsets = up ? [45, 20, 0, 20, 45] : [0, 20, 45, 20, 0]
+    let page = scrollingLabeledGrid(width: width, height: height + 45, labelRight: width == 640 ? 325 : 38)
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 400)
+    var low = offsets[0], high = offsets[0], previous = offsets[0]
+    for (index, offset) in offsets.enumerated() {
+      let frame = Array(page[(offset * stride)..<((offset + height) * stride)])
+      let extends = index == 0 || offset < low || offset > high
+      let accepted = stitcher.append(rgba: frame, awaitingScrollSettlement: true)
+      #expect(accepted == extends)
+      if index > 0 { #expect(stitcher.matchedShift == abs(offset - previous)) }
+      low = min(low, offset)
+      high = max(high, offset)
+      #expect(stitcher.isTracking && stitcher.height == height + high - low)
+      let expected = page[(low * stride)..<((high + height) * stride)]
+      #expect({ stitcher.pixels.elementsEqual(expected) }())
+      #expect({ !stitcher.append(rgba: frame, awaitingScrollSettlement: true) }())
+      #expect(stitcher.matchedShift == nil)
+      previous = offset
+    }
+  }
+
+  @Test("Fine band matches reject different document positions and equal-luminance pixel changes",
+        arguments: [false, true])
+  func scrollingRasterLabelGap(equalLuminance: Bool) {
+    let width = 1280, height = 240, stride = width * 4
+    let page = scrollingLabeledGrid(width: width, height: height + 20, labelRight: 38)
+    let first = Array(page.prefix(height * stride))
+    var other = equalLuminance ? Array(page.suffix(height * stride))
+      : scrollingLabeledGrid(width: width, height: height, labelRight: 38, firstLabel: 180)
+    if equalLuminance {
+      // Both colors have exactly the same 77:150:29 luma used to nominate a shift.
+      let pixel = (99 * width + 100) * 4
+      other.replaceSubrange(pixel..<(pixel + 4), with: [227, 226, 241, 255])
+    }
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 400)
+    stitcher.append(rgba: first)
+    #expect({ !stitcher.append(rgba: other, awaitingScrollSettlement: true) }())
+    #expect(!stitcher.isTracking && stitcher.matchedShift == nil)
+    #expect(stitcher.height == height && stitcher.pixels == first)
+  }
+
+  @Test("Tiny raster labels still align when a narrow scrollbar appears or fades",
+        arguments: [false, true], ["short", "tall", "wide"])
+  func scrollingRasterLabelsWithScrollbar(up: Bool, shape: String) {
+    let width = 1280, height = 240, stride = width * 4
+    let page = scrollingLabeledGrid(width: width, height: height + 20, labelRight: 38)
+    let upper = Array(page.prefix(height * stride))
+    var lower = Array(page.suffix(height * stride))
+    let thumbWidth = shape == "wide" ? 45 : 6
+    let thumbHeight = shape == "tall" ? 165 : 40
+    for row in 30..<(30 + thumbHeight) {
+      for column in (width - thumbWidth)..<width {
+        let index = (row * width + column) * 4
+        for channel in 0..<3 { lower[index + channel] = 90 }
+      }
+    }
+    let first = up ? lower : upper
+    let next = up ? upper : lower
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 400)
+    stitcher.append(rgba: first)
+    let accepted = stitcher.append(rgba: next, awaitingScrollSettlement: true)
+    #expect(accepted == (shape == "short"))
+    if shape == "short" {
+      #expect(stitcher.matchedShift == 20 && stitcher.height == height + 20)
+      let pixels = stitcher.pixels
+      let retained = stitcher.imageWidth * 4
+      #expect(retained < stride)
+      let matches = (0..<stitcher.height).allSatisfy { row in
+        let range = (row * stride)..<(row * stride + retained)
+        return pixels[range].elementsEqual(page[range])
+      }
+      #expect(matches)
+    } else {
+      #expect(!stitcher.isTracking && stitcher.matchedShift == nil && stitcher.imageWidth == width)
+      #expect({ stitcher.pixels == first }())
+    }
+  }
+
+  @Test("Restoring tracking after a gap requires distinctive visible content", arguments: [false, true])
+  func scrollingStationaryGridRecovery(labeled: Bool) {
+    let width = 1280, height = 240
+    let initial = scrollingLabeledGrid(width: width, height: height, labelRight: labeled ? 38 : nil)
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 400)
+    stitcher.append(rgba: initial)
+    stitcher.append(rgba: scrollingLabeledGrid(width: width, height: height, labelRight: 38, firstLabel: 180),
+                    awaitingScrollSettlement: true)
+    stitcher.markGap()
+    #expect(stitcher.isLost)
+    #expect({ !stitcher.append(rgba: initial, awaitingScrollSettlement: true) }())
+    #expect(stitcher.isTracking == labeled && stitcher.isLost == !labeled)
+    #expect((stitcher.appendResult == .reanchored) == labeled)
+    #expect(stitcher.height == height && stitcher.pixels == initial)
+  }
+
+  @Test("A repeating grid cannot acquire a displacement from a moving scrollbar", arguments: [false, true])
+  func scrollingGridWithoutLabels(scrollbar: Bool) {
+    let width = 1280, height = 240, stride = width * 4
+    let page = scrollingLabeledGrid(width: width, height: height + 205, labelRight: nil)
+    func frame(_ offset: Int, thumbTop: Int) -> [UInt8] {
+      var pixels = Array(page[(offset * stride)..<((offset + height) * stride)])
+      if scrollbar {
+        for row in thumbTop..<(thumbTop + 130) {
+          let shade = UInt8(60 + (row - thumbTop) / 2 * 37 % 128)
+          for column in (width - 6)..<width {
+            let pixel = (row * width + column) * 4
+            for channel in 0..<3 { pixels[pixel + channel] = shade }
+          }
+        }
+      }
+      return pixels
+    }
+    let first = frame(0, thumbTop: 55)
+    let jump = frame(205, thumbTop: 50)
+    #expect({ first.dropFirst(5 * stride).elementsEqual(jump.dropLast(5 * stride)) }())
+    var stitcher = ScrollingScreenshotStitcher(width: width, height: height, maximumPixels: width * 600)
+    stitcher.append(rgba: first)
+    for next in [frame(20, thumbTop: 55), jump] {
+      #expect({ !stitcher.append(rgba: next, awaitingScrollSettlement: true) }())
+      #expect(stitcher.height == height && stitcher.matchedShift == nil)
+      #expect({ stitcher.pixels == first }())
+    }
   }
 
   @Test("Tall capture pins are reduced to fit the target display")

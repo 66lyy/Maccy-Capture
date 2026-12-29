@@ -173,6 +173,7 @@ private final class ScrollStopClickTap {
 final class ScrollingScreenshotPanel: NSPanel {
   private static let automaticScrollPointerJitterTolerance: CGFloat = 6
   var onFinish: ((Bool) -> Void)?
+  var onCopyConfirmedPortion: (() -> Void)?
   var onEdit: (() -> Void)?
   var onCancel: (() -> Void)?
   var onScrollActivity: (() -> Void)?
@@ -181,7 +182,7 @@ final class ScrollingScreenshotPanel: NSPanel {
   private(set) var isAutoScrolling = false
   private var autoScrollPointerOrigin = NSPoint.zero
   private var autoHint: String?
-  private var gapWarningDeadline: ContinuousClock.Instant?
+  private var awaitingAutomaticRecovery = false
   private var trackingWarning: ScrollingScreenshotHintState.Warning = .normal
   private var captureCapped = false
   private(set) var isFinishing = false
@@ -213,7 +214,19 @@ final class ScrollingScreenshotPanel: NSPanel {
   private let statusIcon = NSImageView()
   private let hint = NSTextField(wrappingLabelWithString: "")
   private let warningIcon = NSImageView()
-  private var outputButtons: [NSButton] = []
+  private lazy var copyButton = actionButton("ScreenshotLongCopy", symbol: "doc.on.doc", help: "AnnotationCopy",
+                                             action: #selector(copyResult))
+  private lazy var partialCopyButton = actionButton("ScreenshotLongCopyConfirmedPortion", symbol: "doc.on.doc",
+    help: "ScreenshotLongCopyConfirmedPortionHelp", action: #selector(copyConfirmedPortion))
+  private lazy var pinButton = actionButton("ScreenshotLongPin", symbol: "pin", help: "ScreenshotPinImage",
+                                            action: #selector(pinResult))
+  private var showsPartialCopy: Bool {
+    hasGap && !awaitingAutomaticRecovery && image != nil && !isAutoScrolling && !editing
+  }
+  var canCopyConfirmedPortion: Bool { showsPartialCopy && !isFinishing }
+  private var hasUncertainAutoHint: Bool {
+    autoHint == "ScreenshotLongAutoUncertain" || autoHint == "ScreenshotLongAutoEdgeUncertain"
+  }
   var isMonitoringScrollEvents: Bool { activityMonitor.isMonitoring }
   var canBeginAutoScroll: Bool {
     !editing && !isAutoScrolling && directions.isEnabled
@@ -316,11 +329,13 @@ final class ScrollingScreenshotPanel: NSPanel {
     hintLine.spacing = 6
     hintLine.alignment = .centerY
     hint.setContentCompressionResistancePriority(.required, for: .vertical)
-    let copy = actionButton("ScreenshotLongCopy", symbol: "doc.on.doc", help: "AnnotationCopy", action: #selector(copyResult))
-    copy.bezelColor = .controlAccentColor
-    copy.applyGlassBezel(tint: .controlAccentColor)
-    let pin = actionButton("ScreenshotLongPin", symbol: "pin", help: "ScreenshotPinImage", action: #selector(pinResult))
-    outputButtons = [copy, pin]
+    for button in [copyButton, partialCopyButton] {
+      button.bezelColor = .controlAccentColor
+      button.applyGlassBezel(tint: .controlAccentColor)
+      button.setAccessibilityLabel(button.title)
+      button.setAccessibilityHelp(button.toolTip)
+    }
+    partialCopyButton.isHidden = true
     let edit = actionButton("ScreenshotLongEdit", symbol: "crop", help: "ScreenshotLongFinishScrolling", action: #selector(beginEditing))
     let undo = actionButton("AnnotationUndo", symbol: "arrow.uturn.backward", help: "AnnotationUndo", action: #selector(undoEdit))
     edit.isBordered = false
@@ -353,11 +368,9 @@ final class ScrollingScreenshotPanel: NSPanel {
     speedRow.widthAnchor.constraint(equalTo: autoLine.widthAnchor).isActive = true
     speedControl.widthAnchor.constraint(equalToConstant: 180).isActive = true
     accessButton.isHidden = true
-    controls = [copy, pin, cancel, edit, undo, accessButton, directions, speedControl]
-    outputButtons.forEach { $0.isEnabled = false }
-    edit.isEnabled = false
+    controls = [copyButton, partialCopyButton, pinButton, cancel, edit, undo, accessButton, directions, speedControl]
     undo.isHidden = true
-    let actions = NSStackView(views: [edit, undo, NSView(), pin, copy])
+    let actions = NSStackView(views: [edit, undo, NSView(), pinButton, copyButton, partialCopyButton])
     actions.spacing = 8
     let separator = NSBox()
     separator.boxType = .separator
@@ -457,6 +470,7 @@ final class ScrollingScreenshotPanel: NSPanel {
     onAutoScroll = nil
     onStopAutoScroll = nil
     onEdit = nil
+    onCopyConfirmedPortion = nil
     ignoresMouseEvents = false
     super.close()
   }
@@ -488,25 +502,35 @@ final class ScrollingScreenshotPanel: NSPanel {
     // tolerance, but many small deliberate moves must still yield control.
     if active { autoScrollPointerOrigin = activityMonitor.mouseLocation }
     isAutoScrolling = active
+    autoHint = hintKey
     if !active {
-      gapWarningDeadline = nil
+      awaitingAutomaticRecovery = false
       activityMonitor.disarmStopClick()
       if hintKey == "ScreenshotLongAutoReachedEnd" {
-        hasGap = false
-        trackingWarning = .normal
-      } else if !hasGap && hintKey == "ScreenshotLongAutoStopped" {
+        // Only a trusted stitch update can close a gap, including at a verified scroll edge.
+        if hasGap {
+          autoHint = "ScreenshotLongAutoEdgeUncertain"
+        } else {
+          trackingWarning = .normal
+        }
+      } else if hasUncertainAutoHint {
+        hasGap = true
+      } else if !hasGap && (hintKey == "ScreenshotLongAutoStopped" || hintKey == "ScreenshotLongAutoNoProgress") {
         trackingWarning = .normal
       }
     }
     accessButton.isHidden = hintKey != "ScreenshotLongAutoPermission" && hintKey != "ScreenshotLongAutoClickUnavailable"
-    autoHint = hintKey
-    updateMousePassthrough(at: activityMonitor.mouseLocation)
     refreshHint()
+    updateMousePassthrough(at: activityMonitor.mouseLocation)
   }
 
   func setFinishing(_ active: Bool) {
     isFinishing = active
-    autoHint = active ? nil : "ScreenshotLongFinishRetry"
+    if !active {
+      autoHint = "ScreenshotLongFinishRetry"
+    } else if !hasGap {
+      autoHint = nil
+    }
     refreshHint()
   }
 
@@ -523,16 +547,18 @@ final class ScrollingScreenshotPanel: NSPanel {
   }
 
   func updateHint(capped: Bool, warning: ScrollingScreenshotHintState.Warning, isTracking: Bool? = nil,
-                  appendResult: ScrollingScreenshotStitcher.AppendResult? = nil, now: ContinuousClock.Instant = .now) {
+                  appendResult: ScrollingScreenshotStitcher.AppendResult? = nil) {
     if let isTracking {
-      if isAutoScrolling, !isTracking, !hasGap, appendResult == .unmatched {
-        gapWarningDeadline = now + ScrollingScreenshotStitcher.recoveryTimeout
-      } else if let deadline = gapWarningDeadline, isTracking || appendResult == .invalid || now >= deadline {
-        gapWarningDeadline = nil
+      if isTracking || appendResult == .invalid {
+        awaitingAutomaticRecovery = false
+      } else if isAutoScrolling, !hasGap, appendResult == .unmatched {
+        awaitingAutomaticRecovery = true
       }
       hasGap = !isTracking
     }
-    if autoHint == "ScreenshotLongLostTrack", isTracking == true {
+    let movedAfterStop = (autoHint == "ScreenshotLongAutoNoProgress" || autoHint == "ScreenshotLongAutoReachedEnd") &&
+      (appendResult == .appended || appendResult == .upward || appendResult == .reanchored)
+    if isTracking == true, hasUncertainAutoHint || autoHint == "ScreenshotLongLostTrack" || movedAfterStop {
       autoHint = nil
     }
     trackingWarning = hasGap ? .lostTrack : warning
@@ -543,22 +569,34 @@ final class ScrollingScreenshotPanel: NSPanel {
   private func refreshHint() {
     guard !editing else { return }
     let canOutput = image != nil && !hasGap && !isFinishing
-    outputButtons.forEach { $0.isEnabled = canOutput }
+    let partialCopy = showsPartialCopy
+    // Each button keeps the action the user pressed, even if tracking changes before mouse-up.
+    if copyButton.isHidden != partialCopy {
+      copyButton.isHidden = partialCopy
+      partialCopyButton.isHidden = !partialCopy
+      contentView?.layoutSubtreeIfNeeded()
+      if isMonitoringScrollEvents { updateMousePassthrough(at: activityMonitor.mouseLocation) }
+    }
+    copyButton.isEnabled = canOutput
+    partialCopyButton.isEnabled = canCopyConfirmedPortion
+    pinButton.isEnabled = canOutput
     editButton?.isEnabled = canOutput
     directions.isEnabled = image != nil && !isAutoScrolling && !captureCapped && !isFinishing
     speedControl.isEnabled = !isAutoScrolling && !isFinishing
-    // Block output immediately, but keep the current hint while the page settles.
-    guard gapWarningDeadline == nil || captureCapped else { return }
+    // The controller owns the recovery deadline and may still be checking the scroll position.
+    guard !awaitingAutomaticRecovery || captureCapped else { return }
     let explicitFailure = ["ScreenshotLongAutoPermission", "ScreenshotLongAutoTarget", "ScreenshotLongAutoTargetChanged",
-      "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoNoMotion", "ScreenshotLongAutoClickUnavailable",
+      "ScreenshotLongAutoEventUnavailable", "ScreenshotLongAutoClickUnavailable",
       "ScreenshotLongFinishRetry"].contains(autoHint ?? "")
     if captureCapped {
       displayedHintKey = "ScreenshotLongLimit"
+    } else if let autoHint, hasUncertainAutoHint {
+      displayedHintKey = autoHint
     } else if hasGap && autoHint != "ScreenshotLongAutoTargetChanged" {
       displayedHintKey = "ScreenshotLongLostTrack"
     } else if isFinishing {
       displayedHintKey = "ScreenshotLongFinishing"
-    } else if let autoHint, !isAutoScrolling, explicitFailure {
+    } else if let autoHint, !isAutoScrolling, explicitFailure || autoHint == "ScreenshotLongAutoNoProgress" {
       displayedHintKey = autoHint
     } else if trackingWarning == .lostTrack || autoHint == "ScreenshotLongLostTrack" {
       displayedHintKey = "ScreenshotLongLostTrack"
@@ -570,13 +608,21 @@ final class ScrollingScreenshotPanel: NSPanel {
     hint.stringValue = text(displayedHintKey)
     let warns = !captureCapped && (displayedHintKey == "ScreenshotLongLostTrack" ||
       displayedHintKey == "ScreenshotLongSlowScroll" || (explicitFailure && displayedHintKey == autoHint))
-    let statusKey = warns ? "ScreenshotLongStatusAttention"
-      : isAutoScrolling ? "ScreenshotLongStatusCapturing" : "ScreenshotLongStatusReady"
-    status.stringValue = text(statusKey)
-    status.textColor = warns ? .systemOrange : isAutoScrolling ? .controlAccentColor : .secondaryLabelColor
-    statusIcon.image = NSImage(systemSymbolName: warns ? "exclamationmark.circle.fill"
-      : isAutoScrolling ? "record.circle" : "checkmark.circle", accessibilityDescription: nil)
-    statusIcon.contentTintColor = status.textColor
+    let paused = (hasUncertainAutoHint || autoHint == "ScreenshotLongAutoNoProgress") && displayedHintKey == autoHint
+    let summary: (key: String, symbol: String, color: NSColor)
+    if warns {
+      summary = ("ScreenshotLongStatusAttention", "exclamationmark.circle.fill", .systemOrange)
+    } else if paused {
+      summary = ("ScreenshotLongStatusPaused", "pause.circle", .secondaryLabelColor)
+    } else if isAutoScrolling {
+      summary = ("ScreenshotLongStatusCapturing", "record.circle", .controlAccentColor)
+    } else {
+      summary = ("ScreenshotLongStatusReady", "checkmark.circle", .secondaryLabelColor)
+    }
+    status.stringValue = text(summary.key)
+    status.textColor = summary.color
+    statusIcon.image = NSImage(systemSymbolName: summary.symbol, accessibilityDescription: nil)
+    statusIcon.contentTintColor = summary.color
     hint.textColor = warns ? .systemOrange : .secondaryLabelColor
     warningIcon.isHidden = !warns
     contentView?.wantsLayer = true
@@ -612,7 +658,8 @@ final class ScrollingScreenshotPanel: NSPanel {
     editor.load(image, width: width, height: height, viewport: editorScroll.contentSize)
     editorScroll.contentView.scroll(to: .zero)
     editorScroll.reflectScrolledClipView(editorScroll.contentView)
-    outputButtons.forEach { $0.isEnabled = true }
+    copyButton.isEnabled = true
+    pinButton.isEnabled = true
   }
 
   @objc private func undoEdit() { editor.undo() }
@@ -633,17 +680,27 @@ final class ScrollingScreenshotPanel: NSPanel {
       cancelResult()
     } else if ((event.keyCode == 36 || event.keyCode == 76) && modifiers.isEmpty)
                 || (key == "c" && modifiers == .command) {
-      if outputButtons.first?.isEnabled == true { copyResult() }
+      copyResult()
     } else if key == "p" && modifiers.isEmpty {
-      if outputButtons.last?.isEnabled == true { pinResult() }
+      pinResult()
     } else if key == "z" && modifiers == .command && editing {
       undoEdit()
     } else { return false }
     return true
   }
 
-  @objc private func copyResult() { onFinish?(false) }
-  @objc private func pinResult() { onFinish?(true) }
+  @objc private func copyResult() {
+    guard copyButton.isEnabled, !hasGap, !isFinishing else { return }
+    onFinish?(false)
+  }
+  @objc private func copyConfirmedPortion() {
+    guard canCopyConfirmedPortion else { return }
+    onCopyConfirmedPortion?()
+  }
+  @objc private func pinResult() {
+    guard pinButton.isEnabled, !hasGap, !isFinishing else { return }
+    onFinish?(true)
+  }
   @objc private func cancelResult() { onCancel?() }
 
   private func iconButton(_ symbol: String, label: String, action: Selector) -> NSButton {

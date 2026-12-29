@@ -6,6 +6,7 @@
 "ScreenshotLongSpeedFast" = "Fast";
 "ScreenshotLongStatusReady" = "Ready";
 "ScreenshotLongStatusCapturing" = "Capturing";
+"ScreenshotLongStatusPaused" = "Paused";
 "ScreenshotLongStatusAttention" = "Check below";
 "PinnedFitToScreen" = "Fit to Screen";
 "PinnedActualSize" = "Original Size (100%)";
@@ -14,10 +15,12 @@
 "ScreenshotLongDown" = "Down";
 "ScreenshotLongEdit" = "Edit";
 "ScreenshotLongCopy" = "Copy";
+"ScreenshotLongCopyConfirmedPortion" = "Copy stitched part only";
+"ScreenshotLongCopyConfirmedPortionHelp" = "Copy the part already stitched and finish this capture.";
 "ScreenshotLongPin" = "Pin";
 "ScreenshotLongEditHint" = "Drag handles to crop. Paint on the image to pixelate.";
 "ScreenshotLongSlowScroll" = "Too fast, slow down";
-"ScreenshotLongLostTrack" = "Missing overlap. Scroll back to the captured area to resume editing or exporting.";
+"ScreenshotLongLostTrack" = "Missing overlap. Scroll back to the captured area to continue stitching.";
 "ScreenshotLongFinishing" = "Checking the final frame…";
 "ScreenshotLongFinishRetry" = "Final frame not confirmed. Stop scrolling and try again.";
 "ScreenshotLongAutoUp" = "Auto-scroll up";
@@ -25,8 +28,10 @@
 "ScreenshotLongAutoActive" = "Auto-scrolling. Click anywhere to stop.";
 "ScreenshotLongAutoStopped" = "Auto-scroll stopped. Continue manually or copy the result.";
 "ScreenshotLongAutoPermission" = "Opening Settings ends this capture. Allow Maccy Capture in Accessibility, then retry.";
-"ScreenshotLongAutoNoMotion" = "Page didn’t move. Center the selection on scrollable content or try the other direction.";
-"ScreenshotLongAutoReachedEnd" = "Reached the scroll edge. The screenshot is ready to export.";
+"ScreenshotLongAutoNoProgress" = "Auto-scroll paused because no new content appeared. Scroll manually to continue, or copy the current screenshot.";
+"ScreenshotLongAutoUncertain" = "Auto-scroll paused. Scroll back to the captured area to continue, or copy just the stitched part.";
+"ScreenshotLongAutoEdgeUncertain" = "The scroll bar reached the edge, but the last frame didn’t line up. Scroll back to continue, or copy just the stitched part.";
+"ScreenshotLongAutoReachedEnd" = "The scrollbar is at the edge. You can copy the current screenshot.";
 "ScreenshotLongAutoClickUnavailable" = "Can’t detect stop clicks. Check Accessibility access or scroll manually.";
 "ScreenshotLongAutoTarget" = "Can’t identify the window under the selection center. Check the selection or scroll manually.";
 "ScreenshotLongAutoTargetChanged" = "The target window changed or is covered. Bring it back into view and retry.";
